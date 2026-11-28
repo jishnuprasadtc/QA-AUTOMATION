@@ -1,0 +1,2112 @@
+import { useState } from 'react';
+import {
+  ClipboardCheck,
+  FilePlus2,
+  Sparkles,
+  Database,
+  Loader2,
+  Copy,
+  Check,
+  Trash2,
+  Plus,
+  Maximize2,
+  Minimize2,
+  Send,
+  AlertCircle,
+  Download,
+  FileText,
+  MessageSquarePlus,
+  Wand2,
+  Code2,
+  PanelRightClose,
+  PanelRightOpen,
+} from 'lucide-react';
+import type {
+  CoverageAnalysisSummary,
+  DevTestCaseExplanation,
+  FillTestDataDraft,
+  MentorTab,
+  QAReviewResult,
+  StagedStoryTestCase,
+  StagedSuggestion,
+} from '../types/qa';
+import {
+  exportStoryCasesToCsv,
+  exportStoryCasesToPdf,
+  exportSuggestionsToCsv,
+  exportSuggestionsToPdf,
+} from '../lib/exportUtils';
+
+interface MentorPanelProps {
+  activeTab: MentorTab;
+  onTabChange: (tab: MentorTab) => void;
+  isExpanded: boolean;
+  onToggleExpand: () => void;
+  isMinimized: boolean;
+  onToggleMinimize: () => void;
+  activeSheetTitle: string | null;
+  selectedRowCount: number;
+  activeRowIndex: number | null;
+  // Review state
+  reviewResult: QAReviewResult | null;
+  isReviewLoading: boolean;
+  reviewError: string | null;
+  onRunReview: () => void;
+  // Suggestions staging state
+  stagedSuggestions: StagedSuggestion[];
+  suggestCoverageSummary: CoverageAnalysisSummary | null;
+  existingRowCount: number;
+  isSuggestLoading: boolean;
+  suggestError: string | null;
+  onRunSuggest: () => void;
+  onUpdateSuggestion: (localId: string, patch: Partial<StagedSuggestion>) => void;
+  onRemoveSuggestion: (localId: string) => void;
+  onAddBlankSuggestion: () => void;
+  onCommitSuggestions: () => void;
+  // Fill Test Data state
+  fillDraft: FillTestDataDraft | null;
+  isFillLoading: boolean;
+  fillError: string | null;
+  onRunFillTestData: () => void;
+  onUpdateFillDraftText: (text: string) => void;
+  onCommitFillTestData: () => void;
+  // User Story test case generation state
+  storyCases: StagedStoryTestCase[];
+  isStoryLoading: boolean;
+  storyError: string | null;
+  isStorySuggesting: boolean;
+  storySuggestionNote: string | null;
+  defaultIdPrefix: string;
+  defaultStartNumber: number;
+  onGenerateFromStory: (params: {
+    userStory: string;
+    acceptanceCriteria: string;
+    moduleName: string;
+    idPrefix: string;
+    startNumber: number;
+    coverageAreas: string[];
+    countMode: 'auto' | 'custom';
+    count?: number;
+  }) => void;
+  onApplyStorySuggestion: (params: {
+    userStory: string;
+    acceptanceCriteria: string;
+    moduleName: string;
+    idPrefix: string;
+    userSuggestion: string;
+    mode: 'append' | 'refine';
+  }) => void;
+  onUpdateStoryCase: (localId: string, patch: Partial<StagedStoryTestCase>) => void;
+  onRemoveStoryCase: (localId: string) => void;
+  onAddBlankStoryCase: () => void;
+  onCommitStoryCases: (destination: 'active' | 'new_tab', customTabTitle: string) => void;
+  onPolishStagedActualResult: (
+    source: 'story' | 'dev',
+    tc: StagedStoryTestCase
+  ) => Promise<void>;
+  // Developer Handoff (Explain Dev Test Case & Description) state
+  devExplanation: DevTestCaseExplanation | null;
+  isDevLoading: boolean;
+  devError: string | null;
+  onExplainDevTestCase: (params: {
+    devTestCase: string;
+    devDescription: string;
+    moduleName: string;
+    idPrefix: string;
+    startNumber: number;
+  }) => void;
+  onUpdateDevCase: (localId: string, patch: Partial<StagedStoryTestCase>) => void;
+  onRemoveDevCase: (localId: string) => void;
+  onAddBlankDevCase: () => void;
+  onCommitDevCases: (destination: 'active' | 'new_tab', customTabTitle: string) => void;
+}
+
+const COVERAGE_OPTIONS = [
+  'Basic Functionality',
+  'UI Checks',
+  'Positive Functional',
+  'Negative Validation',
+  'Boundary Values',
+  'Role & Permissions',
+  'Edge & Async Cases',
+];
+
+function SeverityLabel({ severity }: { severity: string }) {
+  const s = severity.toLowerCase();
+  if (s === 'high') {
+    return <span className="text-[11px] font-semibold text-red-700">High severity</span>;
+  }
+  if (s === 'medium') {
+    return <span className="text-[11px] font-semibold text-amber-700">Medium severity</span>;
+  }
+  return <span className="text-[11px] font-medium text-slate-500">Low severity</span>;
+}
+
+function ScoreCell({ label, value }: { label: string; value: number }) {
+  const clamped = Math.max(0, Math.min(10, Math.round(value || 0)));
+  const color =
+    clamped >= 8
+      ? 'text-emerald-700'
+      : clamped >= 5
+      ? 'text-amber-700'
+      : 'text-red-700';
+
+  return (
+    <div className="px-3.5 py-3 bg-slate-50 border border-slate-200 rounded-lg">
+      <div className="text-[11px] text-slate-500">{label}</div>
+      <div className={`mt-1 font-mono text-xl font-semibold tabular-nums ${color}`}>
+        {clamped}
+        <span className="text-xs font-normal text-slate-400">/10</span>
+      </div>
+    </div>
+  );
+}
+
+export function MentorPanel({
+  activeTab,
+  onTabChange,
+  isExpanded,
+  onToggleExpand,
+  isMinimized,
+  onToggleMinimize,
+  activeSheetTitle,
+  selectedRowCount,
+  activeRowIndex,
+  reviewResult,
+  isReviewLoading,
+  reviewError,
+  onRunReview,
+  stagedSuggestions,
+  suggestCoverageSummary,
+  existingRowCount,
+  isSuggestLoading,
+  suggestError,
+  onRunSuggest,
+  onUpdateSuggestion,
+  onRemoveSuggestion,
+  onAddBlankSuggestion,
+  onCommitSuggestions,
+  fillDraft,
+  isFillLoading,
+  fillError,
+  onRunFillTestData,
+  onUpdateFillDraftText,
+  onCommitFillTestData,
+  storyCases,
+  isStoryLoading,
+  storyError,
+  isStorySuggesting,
+  storySuggestionNote,
+  defaultIdPrefix,
+  defaultStartNumber,
+  onGenerateFromStory,
+  onApplyStorySuggestion,
+  onUpdateStoryCase,
+  onRemoveStoryCase,
+  onAddBlankStoryCase,
+  onCommitStoryCases,
+  onPolishStagedActualResult,
+  devExplanation,
+  isDevLoading,
+  devError,
+  onExplainDevTestCase,
+  onUpdateDevCase,
+  onRemoveDevCase,
+  onAddBlankDevCase,
+  onCommitDevCases,
+}: MentorPanelProps) {
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [polishingLocalId, setPolishingLocalId] = useState<string | null>(null);
+
+  // User Story Form local state
+  const [userStory, setUserStory] = useState('');
+  const [acceptanceCriteria, setAcceptanceCriteria] = useState('');
+  const [moduleName, setModuleName] = useState('');
+  const [idPrefixOverride, setIdPrefixOverride] = useState<string | null>(null);
+  const [startNumOverride, setStartNumOverride] = useState<number | null>(null);
+  const [coverageAreas, setCoverageAreas] = useState<string[]>([
+    'Basic Functionality',
+    'UI Checks',
+    'Positive Functional',
+    'Negative Validation',
+    'Boundary Values',
+    'Role & Permissions',
+  ]);
+  const [countMode, setCountMode] = useState<'auto' | 'custom'>('auto');
+  const [customCount, setCustomCount] = useState(10);
+  const [postSuggestionInput, setPostSuggestionInput] = useState('');
+  const [storyDestination, setStoryDestination] = useState<'active' | 'new_tab'>('active');
+  const [newTabTitle, setNewTabTitle] = useState('User_Story_Test_Cases');
+
+  // Developer Handoff local state
+  const [devTestCaseInput, setDevTestCaseInput] = useState('');
+  const [devDescriptionInput, setDevDescriptionInput] = useState('');
+  const [devModuleName, setDevModuleName] = useState('');
+  const [devDestination, setDevDestination] = useState<'active' | 'new_tab'>('active');
+  const [devTabTitle, setDevTabTitle] = useState('Dev_Handoff_Test_Cases');
+
+  // Missing Scenarios filter state
+  const [suggestionTypeFilter, setSuggestionTypeFilter] = useState<'all' | 'negative' | 'positive'>('all');
+
+  const effectivePrefix = idPrefixOverride ?? defaultIdPrefix;
+  const effectiveStartNum = startNumOverride ?? defaultStartNumber;
+
+  const selectedSuggestionCount = stagedSuggestions.filter((s) => s.selected).length;
+  const stagedNegativeCount = stagedSuggestions.filter((s) => s.case_type === 'negative').length;
+  const stagedPositiveCount = stagedSuggestions.filter((s) => s.case_type === 'positive').length;
+  const filteredSuggestions = stagedSuggestions.filter((s) =>
+    suggestionTypeFilter === 'all' ? true : s.case_type === suggestionTypeFilter
+  );
+
+  // Coverage stats math (live updates as scenarios are selected, deselected, added, or reclassified)
+  const hasCoverageData = stagedSuggestions.length > 0 || suggestCoverageSummary !== null;
+  const baseCoveragePct = suggestCoverageSummary
+    ? Math.max(0, Math.min(100, Math.round(suggestCoverageSummary.estimatedCoveragePercent)))
+    : stagedSuggestions.length > 0
+    ? Math.round((existingRowCount / Math.max(1, existingRowCount + stagedSuggestions.length)) * 100)
+    : 0;
+  const addedCoveragePct =
+    hasCoverageData && stagedSuggestions.length > 0
+      ? Math.round(((100 - baseCoveragePct) * selectedSuggestionCount) / stagedSuggestions.length)
+      : 0;
+  const projectedCoveragePct = hasCoverageData
+    ? Math.min(100, baseCoveragePct + addedCoveragePct)
+    : 0;
+  const coverageStatusLabel = !hasCoverageData
+    ? 'Pending analysis'
+    : projectedCoveragePct >= 80
+    ? 'Strong'
+    : projectedCoveragePct >= 50
+    ? 'Moderate'
+    : 'Needs coverage';
+  const coverageStatusColor = !hasCoverageData
+    ? 'text-slate-500'
+    : projectedCoveragePct >= 80
+    ? 'text-emerald-700'
+    : projectedCoveragePct >= 50
+    ? 'text-amber-700'
+    : 'text-red-700';
+
+  const existingNegCount = suggestCoverageSummary?.existingNegativeCount ?? 0;
+  const existingPosCount = suggestCoverageSummary?.existingPositiveCount ?? 0;
+  const totalNegCount = existingNegCount + stagedNegativeCount;
+  const totalPosCount = existingPosCount + stagedPositiveCount;
+  const totalCombinedCases = totalNegCount + totalPosCount;
+  const negSharePct =
+    totalCombinedCases > 0 ? Math.round((totalNegCount / totalCombinedCases) * 100) : 0;
+  const posSharePct = totalCombinedCases > 0 ? 100 - negSharePct : 0;
+
+  const selectedStoryCount = storyCases.filter((c) => c.selected).length;
+  const devCases = devExplanation?.testCases || [];
+  const selectedDevCount = devCases.filter((c) => c.selected).length;
+
+  const handleCopyRewrite = (id: string, text: string) => {
+    navigator.clipboard.writeText(text).catch(() => {});
+    setCopiedId(id);
+    setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+  };
+
+  const handleInlinePolishActual = async (
+    source: 'story' | 'dev',
+    tc: StagedStoryTestCase
+  ) => {
+    if (!tc.actual_result.trim()) return;
+    setPolishingLocalId(tc.localId);
+    try {
+      await onPolishStagedActualResult(source, tc);
+    } finally {
+      setPolishingLocalId((prev) => (prev === tc.localId ? null : prev));
+    }
+  };
+
+  const toggleCoverage = (area: string) => {
+    setCoverageAreas((prev) =>
+      prev.includes(area) ? prev.filter((a) => a !== area) : [...prev, area]
+    );
+  };
+
+  const tabs: Array<{ id: MentorTab; label: string; icon: typeof ClipboardCheck; count?: number }> = [
+    { id: 'review', label: 'Review', icon: ClipboardCheck },
+    { id: 'story', label: 'Story', icon: FilePlus2, count: storyCases.length || undefined },
+    { id: 'devhandoff', label: 'Dev Notes', icon: Code2, count: devCases.length || undefined },
+    {
+      id: 'suggestions',
+      label: 'Missing',
+      icon: Sparkles,
+      count: stagedSuggestions.length || undefined,
+    },
+    { id: 'testdata', label: 'Data', icon: Database },
+  ];
+
+  if (isMinimized) {
+    return (
+      <section
+        aria-label="QA AI Mentor Panel"
+        className="w-12 shrink-0 bg-white border-l border-slate-200 flex flex-col items-center py-3 gap-1.5 h-full overflow-hidden transition-[width] duration-200"
+      >
+        <button
+          type="button"
+          onClick={onToggleMinimize}
+          title="Restore QA AI Mentor panel"
+          aria-label="Restore QA AI Mentor panel"
+          className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
+        >
+          <PanelRightOpen className="w-4 h-4" />
+        </button>
+
+        <div className="w-6 h-px bg-slate-200 my-1" />
+
+        <div className="flex flex-col items-center gap-1">
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  onTabChange(tab.id);
+                  onToggleMinimize();
+                }}
+                title={`Open ${tab.label}`}
+                aria-label={`Open ${tab.label}`}
+                className={`relative p-2 rounded-md transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-slate-100 text-slate-900'
+                    : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                {tab.count !== undefined && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded bg-emerald-600 text-white font-mono text-[9px] font-semibold leading-[14px] text-center tabular-nums">
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section
+      aria-label="QA AI Mentor Panel"
+      className={`${
+        isExpanded ? 'w-[720px]' : 'w-[460px]'
+      } shrink-0 bg-white border-l border-slate-200 flex flex-col h-full overflow-hidden transition-[width] duration-200`}
+    >
+      {/* Panel Header + Segmented Navigation */}
+      <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50/70 shrink-0">
+        <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 rounded-lg overflow-x-auto">
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => onTabChange(tab.id)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{tab.label}</span>
+                {tab.count !== undefined && (
+                  <span className="font-mono text-[10px] text-emerald-700 tabular-nums">
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={onToggleExpand}
+            title={isExpanded ? 'Compact panel width' : 'Expand staging panel'}
+            aria-label={isExpanded ? 'Compact panel width' : 'Expand staging panel'}
+            className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-200/60 transition-colors cursor-pointer shrink-0"
+          >
+            {isExpanded ? (
+              <Minimize2 className="w-3.5 h-3.5" />
+            ) : (
+              <Maximize2 className="w-3.5 h-3.5" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleMinimize}
+            title="Minimize panel"
+            aria-label="Minimize QA AI Mentor panel"
+            className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-200/60 transition-colors cursor-pointer shrink-0"
+          >
+            <PanelRightClose className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Panel Content */}
+      <div className="flex-1 overflow-y-auto p-5">
+        {/* ================= TAB 1: SENIOR QA REVIEW ================= */}
+        {activeTab === 'review' && (
+          <div className="space-y-6">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900">
+                  Senior QA Row Review
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {selectedRowCount > 0
+                    ? `${selectedRowCount} row${selectedRowCount === 1 ? '' : 's'} selected in ${activeSheetTitle || 'sheet'}`
+                    : 'Check one or more test case rows in the grid to review.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onRunReview}
+                disabled={selectedRowCount === 0 || isReviewLoading}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+              >
+                {isReviewLoading ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Reviewing...</span>
+                  </>
+                ) : (
+                  <span>Run Review</span>
+                )}
+              </button>
+            </div>
+
+            {reviewError && (
+              <div className="flex items-start gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                <span>{reviewError}</span>
+              </div>
+            )}
+
+            {isReviewLoading && (
+              <div className="space-y-3 py-4">
+                <div className="grid grid-cols-3 gap-3">
+                  {[0, 1, 2].map((i) => (
+                    <div key={i} className="h-16 bg-slate-100 rounded-lg animate-pulse" />
+                  ))}
+                </div>
+                <div className="h-24 bg-slate-100 rounded-lg animate-pulse" />
+                <div className="h-32 bg-slate-100 rounded-lg animate-pulse" />
+              </div>
+            )}
+
+            {!isReviewLoading && !reviewResult && !reviewError && (
+              <div className="border border-slate-200 rounded-lg p-5 bg-slate-50/70 space-y-2">
+                <p className="text-xs font-medium text-slate-800">
+                  How Senior QA Review works
+                </p>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Check rows in the test case table and click <strong className="font-medium text-slate-900">Review Selected</strong>. You will receive 10-point scores for Clarity, Readability, and Senior QA Quality, specific copy-paste or logic gaps, rewritten improvements, and practical mentoring tips.
+                </p>
+              </div>
+            )}
+
+            {!isReviewLoading && reviewResult && (
+              <div className="space-y-6">
+                {/* Scores */}
+                <div className="grid grid-cols-3 gap-3">
+                  <ScoreCell label="Clarity" value={reviewResult.scores.clarity} />
+                  <ScoreCell label="Readability" value={reviewResult.scores.readability} />
+                  <ScoreCell label="Senior QA Quality" value={reviewResult.scores.seniorQuality} />
+                </div>
+
+                {/* Summary */}
+                <div className="space-y-1.5">
+                  <h3 className="font-display text-xs font-semibold text-slate-900">
+                    Executive Summary
+                  </h3>
+                  <p className="text-xs text-slate-700 leading-relaxed">
+                    {reviewResult.summary}
+                  </p>
+                </div>
+
+                {/* Bugs & Gaps */}
+                <div className="space-y-2.5">
+                  <h3 className="font-display text-xs font-semibold text-slate-900">
+                    Bugs & Quality Gaps ({reviewResult.issues.length})
+                  </h3>
+                  {reviewResult.issues.length === 0 ? (
+                    <p className="text-xs text-emerald-700">
+                      No major gaps detected in the selected rows.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg bg-white">
+                      {reviewResult.issues.map((issue, i) => (
+                        <div key={i} className="p-3.5 space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-mono font-medium text-slate-900">
+                              {issue.rowRef} · {issue.category}
+                            </span>
+                            <SeverityLabel severity={issue.severity} />
+                          </div>
+                          <p className="text-xs text-slate-600 leading-relaxed">
+                            {issue.detail}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Rewritten Improvements */}
+                {reviewResult.rewrites.length > 0 && (
+                  <div className="space-y-2.5">
+                    <h3 className="font-display text-xs font-semibold text-slate-900">
+                      Concrete Rewritten Improvements ({reviewResult.rewrites.length})
+                    </h3>
+                    <div className="space-y-3">
+                      {reviewResult.rewrites.map((rw, i) => {
+                        const copyText = `Test ID: ${rw.testId}\nDescription: ${rw.improvedDescription}\nProcedure:\n${rw.improvedProcedure}\nTest Data:\n${rw.improvedTestData}\nExpected Result: ${rw.improvedExpectedResult}`;
+                        const key = `rw-${i}`;
+                        return (
+                          <div
+                            key={key}
+                            className="border border-slate-200 rounded-lg p-4 space-y-2.5 bg-white"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-xs font-semibold text-slate-900">
+                                {rw.testId}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyRewrite(key, copyText)}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                              >
+                                {copiedId === key ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-emerald-600" />
+                                    <span className="text-emerald-700">Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>Copy rewrite</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                            <p className="text-[11px] text-slate-500">{rw.originalSummary}</p>
+                            <div className="space-y-2 pt-1 text-xs">
+                              <div>
+                                <span className="font-medium text-slate-700">Description: </span>
+                                <span className="text-slate-800">{rw.improvedDescription}</span>
+                              </div>
+                              <div>
+                                <div className="font-medium text-slate-700">Procedure:</div>
+                                <div className="whitespace-pre-wrap text-slate-700 mt-0.5 pl-2 border-l border-slate-200">
+                                  {rw.improvedProcedure}
+                                </div>
+                              </div>
+                              <div>
+                                <div className="font-medium text-slate-700">Test Data:</div>
+                                <div className="whitespace-pre-wrap font-mono text-[11px] text-slate-800 bg-slate-50 p-2 rounded mt-0.5">
+                                  {rw.improvedTestData}
+                                </div>
+                              </div>
+                              <div>
+                                <span className="font-medium text-slate-700">Expected Result: </span>
+                                <span className="text-slate-800">{rw.improvedExpectedResult}</span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Senior QA Mentor Tips */}
+                {reviewResult.mentorTips.length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="font-display text-xs font-semibold text-slate-900">
+                      Senior QA Learning Tips
+                    </h3>
+                    <ul className="space-y-2 border border-emerald-200 bg-emerald-50/50 rounded-lg p-4">
+                      {reviewResult.mentorTips.map((tip, i) => (
+                        <li key={i} className="text-xs text-slate-800 leading-relaxed flex gap-2">
+                          <span className="font-mono text-emerald-700 font-semibold shrink-0">
+                            0{i + 1}.
+                          </span>
+                          <span>{tip}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================= TAB 2: CREATE TEST CASES FROM USER STORY ================= */}
+        {activeTab === 'story' && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                Create Test Cases from User Story
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Paste a user story and acceptance criteria to draft, edit, and write executable test cases directly to Google Sheets.
+              </p>
+            </div>
+
+            {/* User Story Input Form */}
+            <div className="space-y-3 border border-slate-200 rounded-lg p-4 bg-slate-50/60">
+              <div className="space-y-1">
+                <label htmlFor="story-input" className="block text-xs font-medium text-slate-700">
+                  User Story
+                </label>
+                <textarea
+                  id="story-input"
+                  rows={4}
+                  value={userStory}
+                  onChange={(e) => setUserStory(e.target.value)}
+                  placeholder="As a faculty coordinator, I want to publish semester exam timetables with clash detection so that students and invigilators never get double-booked..."
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-400 leading-relaxed"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="ac-input" className="block text-xs font-medium text-slate-700">
+                  Acceptance Criteria & Business Rules (Optional)
+                </label>
+                <textarea
+                  id="ac-input"
+                  rows={3}
+                  value={acceptanceCriteria}
+                  onChange={(e) => setAcceptanceCriteria(e.target.value)}
+                  placeholder="- Only Admin or Exam Controller can publish&#10;- Prevent overlapping room or batch schedules&#10;- Send notification upon publishing"
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-400 leading-relaxed"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="space-y-1">
+                  <label htmlFor="story-module" className="block text-[11px] font-medium text-slate-600">
+                    Module / Section
+                  </label>
+                  <input
+                    id="story-module"
+                    type="text"
+                    value={moduleName}
+                    onChange={(e) => setModuleName(e.target.value)}
+                    placeholder="e.g. Exam Timetable"
+                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:border-slate-400"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="story-prefix" className="block text-[11px] font-medium text-slate-600">
+                    ID Prefix · Start #
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      id="story-prefix"
+                      type="text"
+                      value={effectivePrefix}
+                      onChange={(e) => setIdPrefixOverride(e.target.value)}
+                      className="w-3/5 px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:border-slate-400"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      value={effectiveStartNum}
+                      onChange={(e) => setStartNumOverride(Math.max(1, Number(e.target.value) || 1))}
+                      aria-label="Starting Test ID number"
+                      className="w-2/5 px-2 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="story-count-mode" className="block text-[11px] font-medium text-slate-600">
+                    Test Case Count
+                  </label>
+                  <div className="flex gap-1.5">
+                    <select
+                      id="story-count-mode"
+                      value={countMode}
+                      onChange={(e) => setCountMode(e.target.value as 'auto' | 'custom')}
+                      className={`${
+                        countMode === 'custom' ? 'w-3/5' : 'w-full'
+                      } px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:border-slate-400`}
+                    >
+                      <option value="auto">Auto (By requirement)</option>
+                      <option value="custom">Custom count</option>
+                    </select>
+                    {countMode === 'custom' && (
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={customCount}
+                        onChange={(e) =>
+                          setCustomCount(Math.min(50, Math.max(1, Number(e.target.value) || 1)))
+                        }
+                        aria-label="Custom number of test cases"
+                        className="w-2/5 px-2 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:border-slate-400"
+                      />
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="block text-[11px] font-medium text-slate-600">
+                  Coverage Focus
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {COVERAGE_OPTIONS.map((area) => {
+                    const checked = coverageAreas.includes(area);
+                    return (
+                      <button
+                        key={area}
+                        type="button"
+                        onClick={() => toggleCoverage(area)}
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                          checked
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        {area}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-1 flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-500">
+                  {countMode === 'auto'
+                    ? 'Count adapts automatically to requirement complexity'
+                    : `Generating exactly ${customCount} test case${customCount === 1 ? '' : 's'}`}
+                </span>
+                <button
+                  type="button"
+                  disabled={!userStory.trim() || isStoryLoading}
+                  onClick={() =>
+                    onGenerateFromStory({
+                      userStory,
+                      acceptanceCriteria,
+                      moduleName,
+                      idPrefix: effectivePrefix,
+                      startNumber: effectiveStartNum,
+                      coverageAreas,
+                      countMode,
+                      count: countMode === 'custom' ? customCount : undefined,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  {isStoryLoading ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Generating Test Cases...</span>
+                    </>
+                  ) : (
+                    <>
+                      <FilePlus2 className="w-3.5 h-3.5" />
+                      <span>Generate Test Cases</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {storyError && (
+              <div className="flex items-start gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                <span>{storyError}</span>
+              </div>
+            )}
+
+            {/* Staged User Story Test Cases */}
+            {storyCases.length > 0 && (
+              <div className="space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+                  <div className="text-xs text-slate-600 font-mono tabular-nums">
+                    {selectedStoryCount} of {storyCases.length} selected
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const chosen = storyCases.filter((c) => c.selected);
+                        const list = chosen.length > 0 ? chosen : storyCases;
+                        exportStoryCasesToCsv(list, moduleName || 'user_story_test_cases');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Export CSV</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const chosen = storyCases.filter((c) => c.selected);
+                        const list = chosen.length > 0 ? chosen : storyCases;
+                        exportStoryCasesToPdf(
+                          list,
+                          moduleName ? `${moduleName} — Test Cases` : 'User Story Test Cases',
+                          activeSheetTitle ? `Linked sheet: ${activeSheetTitle}` : 'QA AI Mentor',
+                          moduleName || 'user_story_test_cases'
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Export PDF</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onAddBlankStoryCase}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add row</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Post-Generation Suggestions & Refinement Panel */}
+                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 font-display">
+                      <MessageSquarePlus className="w-3.5 h-3.5 text-emerald-700" />
+                      <span>Give Suggestions or Add Missing Cases</span>
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      Post-generation refinement
+                    </span>
+                  </div>
+
+                  <textarea
+                    rows={2}
+                    value={postSuggestionInput}
+                    onChange={(e) => setPostSuggestionInput(e.target.value)}
+                    placeholder="Suggest improvements or extra scenarios (e.g. add mobile UI responsiveness checks, split invalid date errors, or leave blank to let AI suggest missing cases)..."
+                    className="w-full px-2.5 py-2 text-xs bg-white border border-slate-200 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-400 leading-relaxed"
+                  />
+
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={isStorySuggesting || !postSuggestionInput.trim()}
+                      onClick={() => {
+                        onApplyStorySuggestion({
+                          userStory,
+                          acceptanceCriteria,
+                          moduleName,
+                          idPrefix: effectivePrefix,
+                          userSuggestion: postSuggestionInput,
+                          mode: 'refine',
+                        });
+                        setPostSuggestionInput('');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                    >
+                      {isStorySuggesting ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Wand2 className="w-3.5 h-3.5 text-slate-600" />
+                      )}
+                      <span>Refine Existing</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isStorySuggesting}
+                      onClick={() => {
+                        onApplyStorySuggestion({
+                          userStory,
+                          acceptanceCriteria,
+                          moduleName,
+                          idPrefix: effectivePrefix,
+                          userSuggestion: postSuggestionInput,
+                          mode: 'append',
+                        });
+                        setPostSuggestionInput('');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                    >
+                      {isStorySuggesting ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Applying...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>
+                            {postSuggestionInput.trim()
+                              ? 'Add Cases from Suggestion'
+                              : 'AI Suggest More Cases'}
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {storySuggestionNote && (
+                    <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2.5 py-1.5 leading-relaxed">
+                      {storySuggestionNote}
+                    </p>
+                  )}
+                </div>
+
+                {/* Write Destination Selector */}
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1 p-0.5 bg-slate-200/80 rounded-md">
+                      <button
+                        type="button"
+                        onClick={() => setStoryDestination('active')}
+                        disabled={!activeSheetTitle}
+                        className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer disabled:opacity-40 ${
+                          storyDestination === 'active'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Append to {activeSheetTitle || 'Active Tab'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStoryDestination('new_tab')}
+                        className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                          storyDestination === 'new_tab'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Write to Custom Tab
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={selectedStoryCount === 0 || !activeSheetTitle}
+                      onClick={() => onCommitStoryCases(storyDestination, newTabTitle)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Save {selectedStoryCount} to Sheet</span>
+                    </button>
+                  </div>
+
+                  {storyDestination === 'new_tab' && (
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="custom-tab-name" className="text-xs text-slate-600 whitespace-nowrap">
+                        Tab name:
+                      </label>
+                      <input
+                        id="custom-tab-name"
+                        type="text"
+                        value={newTabTitle}
+                        onChange={(e) => setNewTabTitle(e.target.value)}
+                        className="flex-1 px-2.5 py-1 text-xs font-mono bg-white border border-slate-200 rounded text-slate-900 focus:outline-none focus:border-slate-400"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Editable Staged Rows */}
+                <div className="space-y-3">
+                  {storyCases.map((tc) => (
+                    <div
+                      key={tc.localId}
+                      className={`border rounded-lg p-3.5 space-y-2.5 transition-colors ${
+                        tc.selected
+                          ? 'border-slate-200 bg-white'
+                          : 'border-slate-200/70 bg-slate-50/70 opacity-65'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={tc.selected}
+                            onChange={(e) =>
+                              onUpdateStoryCase(tc.localId, { selected: e.target.checked })
+                            }
+                            className="rounded border-slate-300 text-slate-900 cursor-pointer"
+                          />
+                          <input
+                            type="text"
+                            value={tc.test_id}
+                            onChange={(e) =>
+                              onUpdateStoryCase(tc.localId, { test_id: e.target.value })
+                            }
+                            aria-label="Test ID"
+                            className="w-24 px-2 py-1 text-xs font-mono font-semibold bg-slate-50 border border-slate-200 rounded text-slate-900"
+                          />
+                          <span className="text-[11px] text-slate-500 truncate">
+                            {tc.category} · {tc.priority}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveStoryCase(tc.localId)}
+                          title="Remove test case"
+                          className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2 text-xs">
+                        <input
+                          type="text"
+                          value={tc.description}
+                          onChange={(e) =>
+                            onUpdateStoryCase(tc.localId, { description: e.target.value })
+                          }
+                          placeholder="Verify that ..."
+                          className="w-full px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded text-slate-900"
+                        />
+                        <textarea
+                          rows={3}
+                          value={tc.procedure}
+                          onChange={(e) =>
+                            onUpdateStoryCase(tc.localId, { procedure: e.target.value })
+                          }
+                          placeholder="1. Step one..."
+                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded text-slate-700 leading-relaxed"
+                        />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <textarea
+                            rows={2}
+                            value={tc.test_data}
+                            onChange={(e) =>
+                              onUpdateStoryCase(tc.localId, { test_data: e.target.value })
+                            }
+                            placeholder="Test Data"
+                            className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded text-slate-800"
+                          />
+                          <textarea
+                            rows={2}
+                            value={tc.expected_result}
+                            onChange={(e) =>
+                              onUpdateStoryCase(tc.localId, { expected_result: e.target.value })
+                            }
+                            placeholder="Expected Result (what it should perform, e.g. System should...)"
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded text-slate-800"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-medium text-slate-600">
+                              Actual Result (what it currently performs)
+                            </span>
+                            <button
+                              type="button"
+                              disabled={!tc.actual_result.trim() || polishingLocalId === tc.localId}
+                              onClick={() => void handleInlinePolishActual('story', tc)}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:text-emerald-900 cursor-pointer disabled:opacity-40"
+                            >
+                              {polishingLocalId === tc.localId ? (
+                                <>
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                  <span>Correcting...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Wand2 className="w-3 h-3" />
+                                  <span>Correct with AI</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <textarea
+                            rows={2}
+                            value={tc.actual_result}
+                            onChange={(e) =>
+                              onUpdateStoryCase(tc.localId, { actual_result: e.target.value })
+                            }
+                            placeholder="Enter what the system currently performs when executed..."
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded text-slate-800 placeholder:text-slate-400"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================= TAB 2B: DEVELOPER TEST CASE & DESCRIPTION EXPLAINER ================= */}
+        {activeTab === 'devhandoff' && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                Developer Test Case & Description Explainer
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Add a test case and technical description provided by a developer to get a plain-English QA explanation and structured, editable test case rows.
+              </p>
+            </div>
+
+            <div className="space-y-3 border border-slate-200 rounded-lg p-4 bg-slate-50/60">
+              <div className="space-y-1">
+                <label htmlFor="dev-tc-input" className="block text-xs font-medium text-slate-700">
+                  Developer-Provided Test Case / Title
+                </label>
+                <input
+                  id="dev-tc-input"
+                  type="text"
+                  value={devTestCaseInput}
+                  onChange={(e) => setDevTestCaseInput(e.target.value)}
+                  placeholder="e.g. Verify idempotent retry when webhook callback fires twice during fee settlement"
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-400"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="dev-desc-input" className="block text-xs font-medium text-slate-700">
+                  Developer Description / PR or Technical Notes
+                </label>
+                <textarea
+                  id="dev-desc-input"
+                  rows={4}
+                  value={devDescriptionInput}
+                  onChange={(e) => setDevDescriptionInput(e.target.value)}
+                  placeholder="Paste the developer's ticket comment, technical note, API behavior, or change summary here..."
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-400 leading-relaxed"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label htmlFor="dev-module" className="block text-[11px] font-medium text-slate-600">
+                    Module / Section
+                  </label>
+                  <input
+                    id="dev-module"
+                    type="text"
+                    value={devModuleName}
+                    onChange={(e) => setDevModuleName(e.target.value)}
+                    placeholder="e.g. Fee Payments"
+                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:border-slate-400"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="dev-prefix" className="block text-[11px] font-medium text-slate-600">
+                    ID Prefix · Start #
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      id="dev-prefix"
+                      type="text"
+                      value={effectivePrefix}
+                      onChange={(e) => setIdPrefixOverride(e.target.value)}
+                      className="w-3/5 px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-md text-slate-900"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      value={effectiveStartNum}
+                      onChange={(e) => setStartNumOverride(Math.max(1, Number(e.target.value) || 1))}
+                      aria-label="Starting Test ID number"
+                      className="w-2/5 px-2 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md text-slate-900"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-1 flex items-center justify-end">
+                <button
+                  type="button"
+                  disabled={(!devTestCaseInput.trim() && !devDescriptionInput.trim()) || isDevLoading}
+                  onClick={() =>
+                    onExplainDevTestCase({
+                      devTestCase: devTestCaseInput,
+                      devDescription: devDescriptionInput,
+                      moduleName: devModuleName,
+                      idPrefix: effectivePrefix,
+                      startNumber: effectiveStartNum,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                >
+                  {isDevLoading ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Explaining & Structuring...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Code2 className="w-3.5 h-3.5" />
+                      <span>Explain & Build Test Case</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {devError && (
+              <div className="flex items-start gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                <span>{devError}</span>
+              </div>
+            )}
+
+            {isDevLoading && (
+              <div className="space-y-3 py-2">
+                <div className="h-24 bg-slate-100 rounded-lg animate-pulse" />
+                <div className="h-28 bg-slate-100 rounded-lg animate-pulse" />
+              </div>
+            )}
+
+            {!isDevLoading && devExplanation && (
+              <div className="space-y-5">
+                {/* Plain-English QA Explanation */}
+                <div className="border border-slate-200 rounded-lg divide-y divide-slate-200 bg-white">
+                  <div className="p-4 space-y-1.5">
+                    <h3 className="font-display text-xs font-semibold text-slate-900">
+                      Plain-English Explanation
+                    </h3>
+                    <p className="text-xs text-slate-700 leading-relaxed">
+                      {devExplanation.plainEnglishSummary}
+                    </p>
+                  </div>
+
+                  {devExplanation.whatToVerify.length > 0 && (
+                    <div className="p-4 space-y-2">
+                      <h3 className="font-display text-xs font-semibold text-slate-900">
+                        What You Should Verify
+                      </h3>
+                      <ul className="space-y-1.5 text-xs text-slate-700">
+                        {devExplanation.whatToVerify.map((point, idx) => (
+                          <li key={idx} className="flex gap-2 leading-relaxed">
+                            <span className="font-mono text-emerald-700 font-semibold shrink-0">
+                              0{idx + 1}.
+                            </span>
+                            <span>{point}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {devExplanation.keyTermsExplained.length > 0 && (
+                    <div className="p-4 space-y-2">
+                      <h3 className="font-display text-xs font-semibold text-slate-900">
+                        Developer Terms Decoded
+                      </h3>
+                      <dl className="space-y-2 text-xs">
+                        {devExplanation.keyTermsExplained.map((item, idx) => (
+                          <div key={idx} className="bg-slate-50 border border-slate-200 rounded p-2.5">
+                            <dt className="font-mono font-semibold text-slate-900">{item.term}</dt>
+                            <dd className="text-slate-600 mt-0.5 leading-relaxed">{item.meaning}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </div>
+                  )}
+
+                  {devExplanation.risksAndWatchouts.length > 0 && (
+                    <div className="p-4 space-y-1.5 bg-amber-50/40">
+                      <h3 className="font-display text-xs font-semibold text-amber-900">
+                        Risks & Regression Watch-outs
+                      </h3>
+                      <ul className="space-y-1 text-xs text-slate-700 list-disc pl-4">
+                        {devExplanation.risksAndWatchouts.map((risk, idx) => (
+                          <li key={idx} className="leading-relaxed">
+                            {risk}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+
+                {/* Structured Editable Test Cases from Dev Handoff */}
+                {devCases.length > 0 && (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="text-xs text-slate-600 font-mono tabular-nums">
+                        {selectedDevCount} of {devCases.length} test case{devCases.length === 1 ? '' : 's'} ready
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const chosen = devCases.filter((c) => c.selected);
+                            const list = chosen.length > 0 ? chosen : devCases;
+                            exportStoryCasesToCsv(list, devModuleName || 'dev_handoff_test_cases');
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                        >
+                          <Download className="w-3.5 h-3.5 text-slate-500" />
+                          <span>CSV</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const chosen = devCases.filter((c) => c.selected);
+                            const list = chosen.length > 0 ? chosen : devCases;
+                            exportStoryCasesToPdf(
+                              list,
+                              devModuleName ? `${devModuleName} — Dev Handoff Cases` : 'Developer Handoff Test Cases',
+                              activeSheetTitle ? `Linked sheet: ${activeSheetTitle}` : 'QA AI Mentor',
+                              devModuleName || 'dev_handoff_test_cases'
+                            );
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                        >
+                          <FileText className="w-3.5 h-3.5 text-slate-500" />
+                          <span>PDF</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onAddBlankDevCase}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add row</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Save to Google Sheet Bar */}
+                    <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1 p-0.5 bg-slate-200/80 rounded-md">
+                          <button
+                            type="button"
+                            onClick={() => setDevDestination('active')}
+                            disabled={!activeSheetTitle}
+                            className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer disabled:opacity-40 ${
+                              devDestination === 'active'
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            Append to {activeSheetTitle || 'Active Tab'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDevDestination('new_tab')}
+                            className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                              devDestination === 'new_tab'
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            Write to Custom Tab
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={selectedDevCount === 0 || !activeSheetTitle}
+                          onClick={() => onCommitDevCases(devDestination, devTabTitle)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>Save {selectedDevCount} to Sheet</span>
+                        </button>
+                      </div>
+
+                      {devDestination === 'new_tab' && (
+                        <div className="flex items-center gap-2">
+                          <label htmlFor="dev-custom-tab" className="text-xs text-slate-600 whitespace-nowrap">
+                            Tab name:
+                          </label>
+                          <input
+                            id="dev-custom-tab"
+                            type="text"
+                            value={devTabTitle}
+                            onChange={(e) => setDevTabTitle(e.target.value)}
+                            className="flex-1 px-2.5 py-1 text-xs font-mono bg-white border border-slate-200 rounded text-slate-900 focus:outline-none focus:border-slate-400"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Editable Dev Test Case Cards */}
+                    <div className="space-y-3">
+                      {devCases.map((tc) => (
+                        <div
+                          key={tc.localId}
+                          className={`border rounded-lg p-3.5 space-y-2.5 transition-colors ${
+                            tc.selected
+                              ? 'border-slate-200 bg-white'
+                              : 'border-slate-200/70 bg-slate-50/70 opacity-65'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={tc.selected}
+                                onChange={(e) =>
+                                  onUpdateDevCase(tc.localId, { selected: e.target.checked })
+                                }
+                                className="rounded border-slate-300 text-slate-900 cursor-pointer"
+                              />
+                              <input
+                                type="text"
+                                value={tc.test_id}
+                                onChange={(e) =>
+                                  onUpdateDevCase(tc.localId, { test_id: e.target.value })
+                                }
+                                aria-label="Test ID"
+                                className="w-24 px-2 py-1 text-xs font-mono font-semibold bg-slate-50 border border-slate-200 rounded text-slate-900"
+                              />
+                              <span className="text-[11px] text-slate-500 truncate">
+                                {tc.category} · {tc.priority}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onRemoveDevCase(tc.localId)}
+                              title="Remove test case"
+                              className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 gap-2 text-xs">
+                            <input
+                              type="text"
+                              value={tc.description}
+                              onChange={(e) =>
+                                onUpdateDevCase(tc.localId, { description: e.target.value })
+                              }
+                              placeholder="Verify that ..."
+                              className="w-full px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded text-slate-900"
+                            />
+                            <textarea
+                              rows={3}
+                              value={tc.procedure}
+                              onChange={(e) =>
+                                onUpdateDevCase(tc.localId, { procedure: e.target.value })
+                              }
+                              placeholder="1. Step one..."
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded text-slate-700 leading-relaxed"
+                            />
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <textarea
+                                rows={2}
+                                value={tc.test_data}
+                                onChange={(e) =>
+                                  onUpdateDevCase(tc.localId, { test_data: e.target.value })
+                                }
+                                placeholder="Test Data"
+                                className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded text-slate-800"
+                              />
+                              <textarea
+                                rows={2}
+                                value={tc.expected_result}
+                                onChange={(e) =>
+                                  onUpdateDevCase(tc.localId, { expected_result: e.target.value })
+                                }
+                                placeholder="Expected Result (what it should perform, e.g. System should...)"
+                                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded text-slate-800"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-medium text-slate-600">
+                                  Actual Result (what it currently performs)
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={!tc.actual_result.trim() || polishingLocalId === tc.localId}
+                                  onClick={() => void handleInlinePolishActual('dev', tc)}
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:text-emerald-900 cursor-pointer disabled:opacity-40"
+                                >
+                                  {polishingLocalId === tc.localId ? (
+                                    <>
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                      <span>Correcting...</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Wand2 className="w-3 h-3" />
+                                      <span>Correct with AI</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                              <textarea
+                                rows={2}
+                                value={tc.actual_result}
+                                onChange={(e) =>
+                                  onUpdateDevCase(tc.localId, { actual_result: e.target.value })
+                                }
+                                placeholder="Enter what the system currently performs when executed..."
+                                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded text-slate-800 placeholder:text-slate-400"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================= TAB 3: MISSING SCENARIOS STAGING ================= */}
+        {activeTab === 'suggestions' && (
+          <div className="space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900">
+                  Missing Scenarios Staging
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Preview, refine, or deselect AI-suggested edge cases before committing to <span className="font-mono text-slate-700">AI_Suggestions</span>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onRunSuggest}
+                disabled={!activeSheetTitle || isSuggestLoading}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+              >
+                {isSuggestLoading ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Analyzing...</span>
+                  </>
+                ) : (
+                  <span>Analyze Tab</span>
+                )}
+              </button>
+            </div>
+
+            {suggestError && (
+              <div className="flex items-start gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                <span>{suggestError}</span>
+              </div>
+            )}
+
+            {isSuggestLoading && (
+              <div className="space-y-3 py-2">
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} className="h-32 bg-slate-100 rounded-lg animate-pulse" />
+                ))}
+              </div>
+            )}
+
+            {/* Summary Stats Dashboard & Test Coverage Progress Bar */}
+            {!isSuggestLoading && (
+              <div className="border border-slate-200 rounded-lg bg-white overflow-hidden">
+                {/* 3-Column KPI Strip: Negative vs Positive Cases & Balance */}
+                <div className="grid grid-cols-3 divide-x divide-slate-200 bg-slate-50/70">
+                  <div className="px-3.5 py-3">
+                    <div className="text-[11px] font-medium text-slate-500">Negative cases</div>
+                    <div className="mt-1 flex items-baseline gap-1.5">
+                      <span className="font-mono text-xl font-semibold tabular-nums text-amber-700">
+                        {stagedNegativeCount}
+                      </span>
+                      <span className="text-[11px] text-slate-500">missing</span>
+                    </div>
+                    <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500">
+                      {suggestCoverageSummary
+                        ? `${existingNegCount} in sheet`
+                        : activeSheetTitle
+                        ? 'Run analysis'
+                        : 'No sheet'}
+                    </div>
+                  </div>
+
+                  <div className="px-3.5 py-3">
+                    <div className="text-[11px] font-medium text-slate-500">Positive cases</div>
+                    <div className="mt-1 flex items-baseline gap-1.5">
+                      <span className="font-mono text-xl font-semibold tabular-nums text-emerald-700">
+                        {stagedPositiveCount}
+                      </span>
+                      <span className="text-[11px] text-slate-500">missing</span>
+                    </div>
+                    <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500">
+                      {suggestCoverageSummary
+                        ? `${existingPosCount} in sheet`
+                        : activeSheetTitle
+                        ? 'Run analysis'
+                        : 'No sheet'}
+                    </div>
+                  </div>
+
+                  <div className="px-3.5 py-3">
+                    <div className="text-[11px] font-medium text-slate-500">Neg / Pos split</div>
+                    <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-slate-900">
+                      {totalCombinedCases > 0 ? `${negSharePct}/${posSharePct}` : '—'}
+                    </div>
+                    <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500">
+                      {totalCombinedCases > 0
+                        ? `${totalCombinedCases} total cases`
+                        : `${existingRowCount} sheet rows`}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Test Coverage Progress Bar */}
+                <div className="px-4 py-3.5 border-t border-slate-200 space-y-2">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-slate-900">Test Coverage</span>
+                      <span className={`text-[11px] font-medium ${coverageStatusColor}`}>
+                        {coverageStatusLabel}
+                      </span>
+                    </div>
+                    <div className="font-mono text-xs font-semibold tabular-nums text-slate-900">
+                      {hasCoverageData ? (
+                        addedCoveragePct > 0 ? (
+                          <span>
+                            {baseCoveragePct}%{' '}
+                            <span className="text-slate-400 font-normal">→</span>{' '}
+                            <span className="text-emerald-700">{projectedCoveragePct}%</span>
+                          </span>
+                        ) : (
+                          <span>{baseCoveragePct}%</span>
+                        )
+                      ) : (
+                        <span className="text-slate-400">0%</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div
+                    role="progressbar"
+                    aria-label="Test coverage percentage"
+                    aria-valuenow={projectedCoveragePct}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    className="h-2.5 w-full bg-slate-100 rounded-full overflow-hidden flex"
+                  >
+                    {baseCoveragePct > 0 && (
+                      <div
+                        className="h-full bg-slate-800 transition-all duration-300"
+                        style={{ width: `${baseCoveragePct}%` }}
+                        title={`Current sheet coverage: ${baseCoveragePct}%`}
+                      />
+                    )}
+                    {addedCoveragePct > 0 && (
+                      <div
+                        className="h-full bg-emerald-600 transition-all duration-300"
+                        style={{ width: `${addedCoveragePct}%` }}
+                        title={`Added coverage from ${selectedSuggestionCount} selected scenarios: +${addedCoveragePct}%`}
+                      />
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                    {hasCoverageData ? (
+                      <div className="flex items-center gap-2 font-mono tabular-nums">
+                        <span>Current: {baseCoveragePct}%</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-emerald-700">
+                          Selected (+{selectedSuggestionCount}): +{addedCoveragePct}%
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-slate-800 font-medium">
+                          Projected: {projectedCoveragePct}%
+                        </span>
+                      </div>
+                    ) : (
+                      <span>
+                        Click <strong className="font-medium text-slate-800">Analyze Tab</strong> to measure coverage across {existingRowCount} active sheet row{existingRowCount === 1 ? '' : 's'}.
+                      </span>
+                    )}
+                  </div>
+
+                  {suggestCoverageSummary?.coverageNote && (
+                    <p className="text-[11px] text-slate-600 leading-relaxed pt-1 border-t border-slate-100">
+                      {suggestCoverageSummary.coverageNote}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {!isSuggestLoading && stagedSuggestions.length === 0 && !suggestError && (
+              <div className="border border-slate-200 rounded-lg p-5 bg-slate-50/70 space-y-2">
+                <p className="text-xs font-medium text-slate-800">
+                  Coverage gap analysis (up to 80 rows)
+                </p>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Click <strong className="font-medium text-slate-900">Analyze Tab</strong> to scan your active test suite for missing negative cases, boundary values, permission checks, empty/invalid inputs, async edge cases, and duplicate prevention. Nothing is written until you edit and confirm.
+                </p>
+              </div>
+            )}
+
+            {!isSuggestLoading && stagedSuggestions.length > 0 && (
+              <div className="space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-slate-50 border border-slate-200 rounded-lg">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="flex items-center gap-0.5 p-0.5 bg-slate-200/70 rounded-md">
+                      {(
+                        [
+                          ['all', `All (${stagedSuggestions.length})`],
+                          ['negative', `Negative (${stagedNegativeCount})`],
+                          ['positive', `Positive (${stagedPositiveCount})`],
+                        ] as Array<['all' | 'negative' | 'positive', string]>
+                      ).map(([filterId, label]) => (
+                        <button
+                          key={filterId}
+                          type="button"
+                          onClick={() => setSuggestionTypeFilter(filterId)}
+                          className={`px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                            suggestionTypeFilter === filterId
+                              ? 'bg-white text-slate-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <span className="text-[11px] text-slate-500 font-mono tabular-nums whitespace-nowrap">
+                      {selectedSuggestionCount}/{stagedSuggestions.length} selected
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const chosen = stagedSuggestions.filter((s) => s.selected);
+                        const list = chosen.length > 0 ? chosen : stagedSuggestions;
+                        exportSuggestionsToCsv(list, `${activeSheetTitle || 'sheet'}_ai_suggestions`);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Download className="w-3.5 h-3.5 text-slate-500" />
+                      <span>CSV</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const chosen = stagedSuggestions.filter((s) => s.selected);
+                        const list = chosen.length > 0 ? chosen : stagedSuggestions;
+                        exportSuggestionsToPdf(
+                          list,
+                          'AI Missing Scenario Suggestions',
+                          activeSheetTitle ? `Analyzed from tab: ${activeSheetTitle}` : undefined,
+                          `${activeSheetTitle || 'sheet'}_ai_suggestions`
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-slate-500" />
+                      <span>PDF</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onAddBlankSuggestion}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={selectedSuggestionCount === 0}
+                      onClick={onCommitSuggestions}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Write to AI_Suggestions</span>
+                    </button>
+                  </div>
+                </div>
+
+                {filteredSuggestions.length === 0 ? (
+                  <div className="border border-slate-200 rounded-lg p-4 bg-slate-50/70 text-xs text-slate-600 text-center">
+                    No {suggestionTypeFilter} scenarios in the current list. Switch back to{' '}
+                    <button
+                      type="button"
+                      onClick={() => setSuggestionTypeFilter('all')}
+                      className="font-medium text-slate-900 underline cursor-pointer"
+                    >
+                      All
+                    </button>{' '}
+                    to view every scenario.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {filteredSuggestions.map((item, idx) => (
+                      <div
+                        key={item.localId}
+                        className={`border rounded-lg p-3.5 space-y-2.5 transition-colors ${
+                          item.selected
+                            ? 'border-slate-200 bg-white'
+                            : 'border-slate-200/70 bg-slate-50/70 opacity-65'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-1 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={item.selected}
+                              onChange={(e) =>
+                                onUpdateSuggestion(item.localId, { selected: e.target.checked })
+                              }
+                              className="rounded border-slate-300 text-slate-900 cursor-pointer"
+                            />
+                            <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+                              #{idx + 1}
+                            </span>
+                            <input
+                              type="text"
+                              value={item.section}
+                              onChange={(e) =>
+                                onUpdateSuggestion(item.localId, { section: e.target.value })
+                              }
+                              placeholder="Section / Module"
+                              className="flex-1 min-w-0 px-2 py-1 text-xs font-medium bg-slate-50 border border-slate-200 rounded text-slate-800"
+                            />
+                            <div
+                              role="group"
+                              aria-label="Case type"
+                              className="flex items-center gap-0.5 p-0.5 bg-slate-100 rounded-md shrink-0"
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateSuggestion(item.localId, { case_type: 'negative' })
+                                }
+                                className={`px-1.5 py-0.5 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                                  item.case_type === 'negative'
+                                    ? 'bg-white text-amber-800 shadow-xs'
+                                    : 'text-slate-500 hover:text-slate-800'
+                                }`}
+                              >
+                                Negative
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateSuggestion(item.localId, { case_type: 'positive' })
+                                }
+                                className={`px-1.5 py-0.5 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                                  item.case_type === 'positive'
+                                    ? 'bg-white text-emerald-800 shadow-xs'
+                                    : 'text-slate-500 hover:text-slate-800'
+                                }`}
+                              >
+                                Positive
+                              </button>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveSuggestion(item.localId)}
+                            title="Discard suggestion"
+                            className="p-1 text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="space-y-2">
+                          <input
+                            type="text"
+                            value={item.description}
+                            onChange={(e) =>
+                              onUpdateSuggestion(item.localId, { description: e.target.value })
+                            }
+                            placeholder="Verify that ..."
+                            className="w-full px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded text-slate-900"
+                          />
+                          <textarea
+                            rows={3}
+                            value={item.procedure}
+                            onChange={(e) =>
+                              onUpdateSuggestion(item.localId, { procedure: e.target.value })
+                            }
+                            placeholder="1. ..."
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded text-slate-700 leading-relaxed"
+                          />
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <textarea
+                              rows={2}
+                              value={item.test_data}
+                              onChange={(e) =>
+                                onUpdateSuggestion(item.localId, { test_data: e.target.value })
+                              }
+                              placeholder="Test Data"
+                              className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded text-slate-800"
+                            />
+                            <textarea
+                              rows={2}
+                              value={item.expected_result}
+                              onChange={(e) =>
+                                onUpdateSuggestion(item.localId, { expected_result: e.target.value })
+                              }
+                              placeholder="Expected Result (what it should perform, e.g. System should...)"
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded text-slate-800"
+                            />
+                          </div>
+                          <input
+                            type="text"
+                            value={item.qa_mentor_tip}
+                            onChange={(e) =>
+                              onUpdateSuggestion(item.localId, { qa_mentor_tip: e.target.value })
+                            }
+                            placeholder="Why this matters (QA Mentor tip)"
+                            className="w-full px-2.5 py-1.5 text-[11px] bg-emerald-50/40 border border-emerald-200/80 rounded text-emerald-950"
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================= TAB 4: FILL TEST DATA FOR SELECTED ROW ================= */}
+        {activeTab === 'testdata' && (
+          <div className="space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900">
+                  Fill Test Data for Active Row
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {activeRowIndex !== null
+                    ? `Active row: Row ${activeRowIndex} in ${activeSheetTitle || 'sheet'}`
+                    : 'Click any test case row (Row 2+) in the grid first.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onRunFillTestData}
+                disabled={activeRowIndex === null || isFillLoading}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+              >
+                {isFillLoading ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Generating...</span>
+                  </>
+                ) : (
+                  <span>Generate Data</span>
+                )}
+              </button>
+            </div>
+
+            {fillError && (
+              <div className="flex items-start gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                <span>{fillError}</span>
+              </div>
+            )}
+
+            {isFillLoading && (
+              <div className="space-y-3 py-2">
+                <div className="h-20 bg-slate-100 rounded-lg animate-pulse" />
+                <div className="h-36 bg-slate-100 rounded-lg animate-pulse" />
+              </div>
+            )}
+
+            {!isFillLoading && !fillDraft && !fillError && (
+              <div className="border border-slate-200 rounded-lg p-5 bg-slate-50/70 space-y-2">
+                <p className="text-xs font-medium text-slate-800">
+                  Single-row realistic Test Data generator
+                </p>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Click any test case row in the table and choose <strong className="font-medium text-slate-900">Fill Test Data</strong>. You can review and edit the generated values before writing them to the mapped Test Data column with green (<span className="font-mono">#C6EFCE</span>) highlighting.
+                </p>
+              </div>
+            )}
+
+            {!isFillLoading && fillDraft && (
+              <div className="space-y-4">
+                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-semibold text-slate-900">
+                      Row {fillDraft.rowIndex} · {fillDraft.testId || 'No ID'}
+                    </span>
+                    <span className="font-mono text-[11px] text-emerald-700 font-medium">
+                      Target: {fillDraft.targetA1}
+                    </span>
+                  </div>
+                  <p className="text-slate-700 leading-relaxed">
+                    {fillDraft.description || '(No description)'}
+                  </p>
+                </div>
+
+                {fillDraft.currentTestData && (
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-medium text-slate-500">
+                      Existing Cell Value ({fillDraft.targetA1})
+                    </span>
+                    <pre className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs font-mono text-slate-600 whitespace-pre-wrap break-words">
+                      {fillDraft.currentTestData}
+                    </pre>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="generated-test-data"
+                    className="block text-xs font-medium text-slate-800"
+                  >
+                    Generated Test Data (Editable before saving)
+                  </label>
+                  <textarea
+                    id="generated-test-data"
+                    rows={7}
+                    value={fillDraft.generatedTestData}
+                    onChange={(e) => onUpdateFillDraftText(e.target.value)}
+                    className="w-full p-3 text-xs font-mono bg-[#C6EFCE]/30 border border-emerald-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-600 leading-relaxed"
+                  />
+                  {fillDraft.rationale && (
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      {fillDraft.rationale}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={onRunFillTestData}
+                    className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                  >
+                    Regenerate
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!fillDraft.generatedTestData.trim()}
+                    onClick={onCommitFillTestData}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Write to {fillDraft.targetA1}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

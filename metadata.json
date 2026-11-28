@@ -1,0 +1,8 @@
+{
+  "name": "QA AI Mentor",
+  "description": "Google Sheets-connected Senior QA workbench for reviewing test cases, generating test cases from user stories, staging missing scenarios, and filling test data.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

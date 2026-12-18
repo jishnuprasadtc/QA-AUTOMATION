@@ -1,0 +1,17 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+# If you host the Express + WebSocket backend on a free Node host (Render / Koyeb / Cloud Run),
+# uncomment and replace https://YOUR-BACKEND-HOST below to proxy /api/* seamlessly through Netlify:
+# [[redirects]]
+#   from = "/api/*"
+#   to = "https://YOUR-BACKEND-HOST/api/:splat"
+#   status = 200
+#   force = true
+
+# SPA fallback so refreshing any route serves the React app
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

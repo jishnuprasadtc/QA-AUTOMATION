@@ -1,0 +1,475 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private profile and alert notification preferences for a signed-in QA workspace user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Verified account email address."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "User display name."
+        },
+        "alertEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Destination email for pending Redmine issue alerts."
+        },
+        "autoEmailEnabled": {
+          "type": "boolean",
+          "description": "Whether automatic pending Redmine email alerts are enabled."
+        },
+        "lastAlertSentAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp of the most recent alert email, or empty string."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "alertEmail",
+        "autoEmailEnabled",
+        "lastAlertSentAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RedmineIssue": {
+      "title": "RedmineIssue",
+      "description": "A company-assigned Redmine testing issue tracked by a QA user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique issue document identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the issue owner."
+        },
+        "issueKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Redmine issue key such as #12345."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Short issue summary or title."
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "^https?://.+$",
+          "description": "HTTP(S) link to the Redmine issue."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "complete"],
+          "description": "Current testing status of the Redmine issue."
+        },
+        "percentage": {
+          "type": "integer",
+          "description": "Completion percentage from 0 to 100."
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["High", "Medium", "Low"],
+          "description": "Testing priority level."
+        },
+        "dueDate": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Optional due date in YYYY-MM-DD format."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Optional QA notes for the issue."
+        },
+        "completedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp when marked complete, or empty string."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the issue was added."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the issue was last modified."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "issueKey",
+        "title",
+        "url",
+        "status",
+        "percentage",
+        "priority",
+        "dueDate",
+        "notes",
+        "completedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MediaUploadRecord": {
+      "title": "MediaUploadRecord",
+      "description": "Saved QA analysis batch generated from uploaded screenshots, videos, or ZIP bundles.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique media upload record ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "moduleName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Feature or module label for this upload batch."
+        },
+        "targetUrl": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Optional target application URL."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Optional tester notes."
+        },
+        "savedSpecPath": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional saved Playwright spec path."
+        },
+        "mediaSummary": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "AI-generated summary of the uploaded media."
+        },
+        "suggestedFileName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Suggested Playwright spec base filename."
+        },
+        "playwrightSpec": {
+          "type": "string",
+          "maxLength": 60000,
+          "description": "Generated Playwright JavaScript test spec."
+        },
+        "files": {
+          "type": "array",
+          "description": "Metadata for uploaded files (max 20)."
+        },
+        "checks": {
+          "type": "array",
+          "description": "UI and functional QA checks (max 50)."
+        },
+        "testCases": {
+          "type": "array",
+          "description": "Staged test cases extracted from the uploaded media (max 100)."
+        },
+        "uploadedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Client ISO timestamp when uploaded."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when saved."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "moduleName",
+        "targetUrl",
+        "notes",
+        "savedSpecPath",
+        "mediaSummary",
+        "suggestedFileName",
+        "playwrightSpec",
+        "files",
+        "checks",
+        "testCases",
+        "uploadedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkspacePreferences": {
+      "title": "WorkspacePreferences",
+      "description": "Compact per-user QA workspace navigation state and last-linked Google Sheet metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "workspaceView": {
+          "type": "string",
+          "enum": ["dashboard", "redmine", "sheets", "ailab"],
+          "description": "Active top-level workspace view."
+        },
+        "mentorTab": {
+          "type": "string",
+          "enum": ["agent", "review", "story", "media", "pwdocs", "devhandoff", "suggestions", "testdata"],
+          "description": "Active AI Mentor sub-tab."
+        },
+        "lastSpreadsheetId": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Last opened Google Spreadsheet ID or empty string."
+        },
+        "lastSpreadsheetTitle": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Last opened Google Spreadsheet title or empty string."
+        },
+        "lastTabTitle": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Last opened Google Sheet tab title or empty string."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceView",
+        "mentorTab",
+        "lastSpreadsheetId",
+        "lastSpreadsheetTitle",
+        "lastTabTitle",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedTestWork": {
+      "title": "SavedTestWork",
+      "description": "Per-user permanently saved generated test cases (User Story, Missing Scenarios, Developer Handoff) and Senior QA review results.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "storyCases": {
+          "type": "array",
+          "description": "Saved User Story generated test cases (max 200)."
+        },
+        "storySuggestionNote": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Optional note from the latest User Story refinement."
+        },
+        "stagedSuggestions": {
+          "type": "array",
+          "description": "Saved Missing Scenarios staged test cases (max 200)."
+        },
+        "suggestCoverageSummaryJson": {
+          "type": "string",
+          "maxLength": 8000,
+          "description": "JSON-serialized coverage summary or empty string."
+        },
+        "devExplanationJson": {
+          "type": "string",
+          "maxLength": 120000,
+          "description": "JSON-serialized Developer Handoff explanation and test cases or empty string."
+        },
+        "reviewResultJson": {
+          "type": "string",
+          "maxLength": 120000,
+          "description": "JSON-serialized Senior QA row review result or empty string."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "storyCases",
+        "storySuggestionNote",
+        "stagedSuggestions",
+        "suggestCoverageSummaryJson",
+        "devExplanationJson",
+        "reviewResultJson",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AiLabRecord": {
+      "title": "AiLabRecord",
+      "description": "Per-user saved AI Lab session (Gemini chatbot thread, Deep Research report, Document analysis, or Audio transcript).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique AI Lab record identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["chat", "research", "doc", "transcript"],
+          "description": "Category of saved AI Lab record."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Short human-readable record title."
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Gemini model or agent identifier used."
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Short summary or preview snippet."
+        },
+        "payloadJson": {
+          "type": "string",
+          "maxLength": 120000,
+          "description": "JSON-serialized structured record content."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when saved."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "kind",
+        "title",
+        "model",
+        "summary",
+        "payloadJson",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and Redmine alert notification preferences."
+    },
+    "/users/{userId}/redmineIssues/{issueId}": {
+      "schema": { "$ref": "#/entities/RedmineIssue" },
+      "description": "Per-user Redmine assigned testing issues."
+    },
+    "/users/{userId}/mediaUploads/{uploadId}": {
+      "schema": { "$ref": "#/entities/MediaUploadRecord" },
+      "description": "Per-user saved screenshot, video, and ZIP QA analysis batches."
+    },
+    "/users/{userId}/workspace/{docId}": {
+      "schema": { "$ref": "#/entities/WorkspacePreferences" },
+      "description": "Per-user compact workspace view and last-linked sheet preferences (docId='state')."
+    },
+    "/users/{userId}/savedTestWork/{docId}": {
+      "schema": { "$ref": "#/entities/SavedTestWork" },
+      "description": "Per-user permanently saved test cases and QA review outputs (docId='current')."
+    },
+    "/users/{userId}/aiLabRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/AiLabRecord" },
+      "description": "Per-user saved AI Lab chatbot threads, deep research reports, document analyses, and audio transcripts."
+    }
+  }
+}

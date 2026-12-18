@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { X, Wand2, Loader2, Send, AlertCircle } from 'lucide-react';
 import type { ActualResultDraft } from '../types/qa';
 
@@ -24,6 +24,11 @@ export function ActualResultModal({
   const [isPolishing, setIsPolishing] = useState(false);
   const [polishError, setPolishError] = useState<string | null>(null);
 
+  useEffect(() => {
+    setPolishError(null);
+    setIsPolishing(false);
+  }, [draft?.rowIndex, draft?.targetA1]);
+
   if (!draft) return null;
 
   const handlePolish = async () => {
@@ -40,18 +45,18 @@ export function ActualResultModal({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/40 p-4"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/40 p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="actual-result-modal-title"
     >
-      <div className="w-full max-w-xl bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
+      <div className="w-full max-w-xl max-h-[90dvh] flex flex-col bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <h2
               id="actual-result-modal-title"
-              className="font-display text-base font-semibold text-slate-900"
+              className="font-display text-sm sm:text-base font-semibold text-slate-900"
             >
               Enter or Correct Actual Result
             </h2>
@@ -63,14 +68,14 @@ export function ActualResultModal({
             type="button"
             onClick={onClose}
             aria-label="Close actual result editor"
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-md cursor-pointer"
+            className="min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 p-1.5 inline-flex items-center justify-center text-slate-400 hover:text-slate-700 rounded-md cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="px-6 py-5 space-y-4">
+        <div className="px-4 sm:px-6 py-4 sm:py-5 space-y-4 flex-1 overflow-y-auto">
           {/* Context summary */}
           <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2 text-xs">
             <div>
@@ -85,7 +90,7 @@ export function ActualResultModal({
 
           {/* Editable Actual Result */}
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <label
                 htmlFor="modal-actual-result"
                 className="text-xs font-semibold text-slate-800"
@@ -105,7 +110,7 @@ export function ActualResultModal({
                   </>
                 ) : (
                   <>
-                    <Wand2 className="w-3.5 h-3.5 text-emerald-700" />
+                    <Wand2 className="w-3.5 h-3.5 text-[#F97316]" />
                     <span>Correct & Polish with AI</span>
                   </>
                 )}
@@ -118,11 +123,11 @@ export function ActualResultModal({
               value={draft.editedActualResult}
               onChange={(e) => onChange({ editedActualResult: e.target.value })}
               placeholder="Describe what the system currently performs when you run this test (e.g., Currently, clicking Save returns HTTP 500 and shows no validation error)..."
-              className="w-full p-3 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 leading-relaxed"
+              className="w-full p-3 text-xs bg-white border border-stone-200 rounded-lg text-[#18181B] placeholder:text-zinc-400 focus:outline-none focus:border-[#3730A3] leading-relaxed"
             />
 
             {draft.correctionNote && (
-              <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2.5 py-1.5">
+              <p className="text-[11px] text-[#18181B] bg-[#FFF7ED] border border-[#F97316]/30 rounded px-2.5 py-1.5">
                 {draft.correctionNote}
               </p>
             )}
@@ -173,18 +178,18 @@ export function ActualResultModal({
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 bg-[#FAFAF9] border-t border-stone-200 flex items-center justify-end gap-2.5 shrink-0">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+            className="px-4 py-2.5 sm:py-2 text-xs font-medium text-zinc-700 bg-white border border-stone-200 rounded-md hover:bg-[#FAFAF9] cursor-pointer"
           >
             Cancel
           </button>
           <button
             type="button"
             onClick={onSaveToSheet}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 sm:py-2 text-xs font-semibold text-white bg-[#3730A3] rounded-md hover:bg-[#312E81] transition-colors cursor-pointer whitespace-nowrap"
           >
             <Send className="w-3.5 h-3.5" />
             <span>Save to {draft.targetA1}</span>

@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ClipboardCheck,
   FilePlus2,
+  FileSpreadsheet,
   Sparkles,
   Database,
   Loader2,
@@ -20,13 +21,23 @@ import {
   Code2,
   PanelRightClose,
   PanelRightOpen,
+  Upload,
+  Video,
+  BookOpen,
+  Bot,
+  X,
 } from 'lucide-react';
 import type {
   CoverageAnalysisSummary,
   DevTestCaseExplanation,
   FillTestDataDraft,
+  MediaQAAnalysisResult,
   MentorTab,
+  QAAgentMessage,
+  QAAgentScope,
+  QAAgentWorkspaceContext,
   QAReviewResult,
+  SavedMediaUploadEntry,
   StagedStoryTestCase,
   StagedSuggestion,
 } from '../types/qa';
@@ -36,6 +47,9 @@ import {
   exportSuggestionsToCsv,
   exportSuggestionsToPdf,
 } from '../lib/exportUtils';
+import { MediaAutomationTab } from './MediaAutomationTab';
+import { PlaywrightDocsTab } from './PlaywrightDocsTab';
+import { QAAgentTab } from './QAAgentTab';
 
 interface MentorPanelProps {
   activeTab: MentorTab;
@@ -44,6 +58,7 @@ interface MentorPanelProps {
   onToggleExpand: () => void;
   isMinimized: boolean;
   onToggleMinimize: () => void;
+  onOpenSidebar?: () => void;
   activeSheetTitle: string | null;
   selectedRowCount: number;
   activeRowIndex: number | null;
@@ -62,6 +77,7 @@ interface MentorPanelProps {
   onUpdateSuggestion: (localId: string, patch: Partial<StagedSuggestion>) => void;
   onRemoveSuggestion: (localId: string) => void;
   onAddBlankSuggestion: () => void;
+  onToggleAllSuggestions: (selected: boolean) => void;
   onCommitSuggestions: () => void;
   // Fill Test Data state
   fillDraft: FillTestDataDraft | null;
@@ -87,6 +103,7 @@ interface MentorPanelProps {
     coverageAreas: string[];
     countMode: 'auto' | 'custom';
     count?: number;
+    files?: File[];
   }) => void;
   onApplyStorySuggestion: (params: {
     userStory: string;
@@ -99,9 +116,14 @@ interface MentorPanelProps {
   onUpdateStoryCase: (localId: string, patch: Partial<StagedStoryTestCase>) => void;
   onRemoveStoryCase: (localId: string) => void;
   onAddBlankStoryCase: () => void;
-  onCommitStoryCases: (destination: 'active' | 'new_tab', customTabTitle: string) => void;
+  onToggleAllStoryCases: (selected: boolean) => void;
+  onCommitStoryCases: (
+    destination: 'active' | 'new_tab' | 'new_sheet',
+    customTabTitle: string,
+    newSpreadsheetTitle?: string
+  ) => void;
   onPolishStagedActualResult: (
-    source: 'story' | 'dev',
+    source: 'story' | 'dev' | 'media',
     tc: StagedStoryTestCase
   ) => Promise<void>;
   // Developer Handoff (Explain Dev Test Case & Description) state
@@ -118,7 +140,50 @@ interface MentorPanelProps {
   onUpdateDevCase: (localId: string, patch: Partial<StagedStoryTestCase>) => void;
   onRemoveDevCase: (localId: string) => void;
   onAddBlankDevCase: () => void;
-  onCommitDevCases: (destination: 'active' | 'new_tab', customTabTitle: string) => void;
+  onToggleAllDevCases: (selected: boolean) => void;
+  onCommitDevCases: (
+    destination: 'active' | 'new_tab' | 'new_sheet',
+    customTabTitle: string,
+    newSpreadsheetTitle?: string
+  ) => void;
+  // Media QA & Playwright Automation state
+  mediaResult: MediaQAAnalysisResult | null;
+  isMediaLoading: boolean;
+  mediaError: string | null;
+  isRegeneratingSpec: boolean;
+  savedSpecPath: string | null;
+  onAnalyzeMedia: (params: {
+    files: File[];
+    moduleName: string;
+    targetUrl: string;
+    notes: string;
+    idPrefix: string;
+    startNumber: number;
+  }) => void;
+  onUpdateMediaCase: (localId: string, patch: Partial<StagedStoryTestCase>) => void;
+  onRemoveMediaCase: (localId: string) => void;
+  onAddBlankMediaCase: () => void;
+  onToggleAllMediaCases: (selected: boolean) => void;
+  onCommitMediaCases: (
+    destination: 'active' | 'new_tab' | 'new_sheet',
+    customTabTitle: string,
+    newSpreadsheetTitle?: string
+  ) => void;
+  onUpdatePlaywrightSpec: (code: string, fileName?: string) => void;
+  onRegeneratePlaywright: (params: { moduleName: string; targetUrl: string }) => void;
+  onSavePlaywrightSpec: (fileName: string, code: string) => Promise<void>;
+  uploadedMediaHistory?: SavedMediaUploadEntry[];
+  activeMediaUploadId?: string | null;
+  onSelectSavedUpload?: (entry: SavedMediaUploadEntry) => void;
+  onDeleteSavedUpload?: (id: string) => void;
+  // Interactive Playwright & QA AI Agent state
+  agentMessages: QAAgentMessage[];
+  onAgentMessagesChange: (updater: (prev: QAAgentMessage[]) => QAAgentMessage[]) => void;
+  agentWorkspaceContext: QAAgentWorkspaceContext;
+  agentPrefill?: { text: string; scope?: QAAgentScope; autoSend?: boolean; nonce: number } | null;
+  onConsumeAgentPrefill?: () => void;
+  onAskAgentFromDocs?: (prompt: string, docTitle?: string, docUrl?: string) => void;
+  onAskAgentAboutCase?: (prompt: string, scope?: QAAgentScope, autoSend?: boolean) => void;
 }
 
 const COVERAGE_OPTIONS = [
@@ -134,29 +199,29 @@ const COVERAGE_OPTIONS = [
 function SeverityLabel({ severity }: { severity: string }) {
   const s = severity.toLowerCase();
   if (s === 'high') {
-    return <span className="text-[11px] font-semibold text-red-700">High severity</span>;
+    return <span className="text-[11px] font-semibold text-[#EF4444]">High severity</span>;
   }
   if (s === 'medium') {
-    return <span className="text-[11px] font-semibold text-amber-700">Medium severity</span>;
+    return <span className="text-[11px] font-semibold text-[#F59E0B]">Medium severity</span>;
   }
-  return <span className="text-[11px] font-medium text-slate-500">Low severity</span>;
+  return <span className="text-[11px] font-medium text-zinc-500">Low severity</span>;
 }
 
 function ScoreCell({ label, value }: { label: string; value: number }) {
   const clamped = Math.max(0, Math.min(10, Math.round(value || 0)));
   const color =
     clamped >= 8
-      ? 'text-emerald-700'
+      ? 'text-[#10B981]'
       : clamped >= 5
-      ? 'text-amber-700'
-      : 'text-red-700';
+      ? 'text-[#F59E0B]'
+      : 'text-[#EF4444]';
 
   return (
-    <div className="px-3.5 py-3 bg-slate-50 border border-slate-200 rounded-lg">
-      <div className="text-[11px] text-slate-500">{label}</div>
+    <div className="px-3.5 py-3 bg-[#FAFAF9] border border-stone-200 rounded-lg">
+      <div className="text-[11px] text-zinc-500">{label}</div>
       <div className={`mt-1 font-mono text-xl font-semibold tabular-nums ${color}`}>
         {clamped}
-        <span className="text-xs font-normal text-slate-400">/10</span>
+        <span className="text-xs font-normal text-zinc-400">/10</span>
       </div>
     </div>
   );
@@ -169,6 +234,7 @@ export function MentorPanel({
   onToggleExpand,
   isMinimized,
   onToggleMinimize,
+  onOpenSidebar,
   activeSheetTitle,
   selectedRowCount,
   activeRowIndex,
@@ -185,6 +251,7 @@ export function MentorPanel({
   onUpdateSuggestion,
   onRemoveSuggestion,
   onAddBlankSuggestion,
+  onToggleAllSuggestions,
   onCommitSuggestions,
   fillDraft,
   isFillLoading,
@@ -204,6 +271,7 @@ export function MentorPanel({
   onUpdateStoryCase,
   onRemoveStoryCase,
   onAddBlankStoryCase,
+  onToggleAllStoryCases,
   onCommitStoryCases,
   onPolishStagedActualResult,
   devExplanation,
@@ -213,12 +281,41 @@ export function MentorPanel({
   onUpdateDevCase,
   onRemoveDevCase,
   onAddBlankDevCase,
+  onToggleAllDevCases,
   onCommitDevCases,
+  mediaResult,
+  isMediaLoading,
+  mediaError,
+  isRegeneratingSpec,
+  savedSpecPath,
+  onAnalyzeMedia,
+  onUpdateMediaCase,
+  onRemoveMediaCase,
+  onAddBlankMediaCase,
+  onToggleAllMediaCases,
+  onCommitMediaCases,
+  onUpdatePlaywrightSpec,
+  onRegeneratePlaywright,
+  onSavePlaywrightSpec,
+  uploadedMediaHistory = [],
+  activeMediaUploadId = null,
+  onSelectSavedUpload,
+  onDeleteSavedUpload,
+  agentMessages,
+  onAgentMessagesChange,
+  agentWorkspaceContext,
+  agentPrefill = null,
+  onConsumeAgentPrefill,
+  onAskAgentFromDocs,
+  onAskAgentAboutCase,
 }: MentorPanelProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [polishingLocalId, setPolishingLocalId] = useState<string | null>(null);
 
   // User Story Form local state
+  const storyFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [storyFiles, setStoryFiles] = useState<File[]>([]);
+  const [storyFileNotice, setStoryFileNotice] = useState<string | null>(null);
   const [userStory, setUserStory] = useState('');
   const [acceptanceCriteria, setAcceptanceCriteria] = useState('');
   const [moduleName, setModuleName] = useState('');
@@ -235,18 +332,78 @@ export function MentorPanel({
   const [countMode, setCountMode] = useState<'auto' | 'custom'>('auto');
   const [customCount, setCustomCount] = useState(10);
   const [postSuggestionInput, setPostSuggestionInput] = useState('');
-  const [storyDestination, setStoryDestination] = useState<'active' | 'new_tab'>('active');
+  const [storyDestination, setStoryDestination] = useState<'active' | 'new_tab' | 'new_sheet'>('active');
   const [newTabTitle, setNewTabTitle] = useState('User_Story_Test_Cases');
+  const [newStorySheetTitle, setNewStorySheetTitle] = useState('');
+
+  const addStoryDocuments = (incoming: FileList | File[]) => {
+    setStoryFileNotice(null);
+    const list = Array.from(incoming);
+    if (list.length === 0) return;
+
+    const accepted: File[] = [];
+    const errors: string[] = [];
+    const maxBytes = 25 * 1024 * 1024;
+
+    for (const file of list) {
+      if (storyFiles.length + accepted.length >= 5) {
+        errors.push('Maximum 5 PDF/Excel files can be attached at once.');
+        break;
+      }
+      const lower = file.name.toLowerCase();
+      const mime = (file.type || '').toLowerCase();
+      const isValid =
+        lower.endsWith('.pdf') ||
+        lower.endsWith('.xlsx') ||
+        lower.endsWith('.xls') ||
+        lower.endsWith('.csv') ||
+        mime === 'application/pdf' ||
+        mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+        mime === 'application/vnd.ms-excel' ||
+        mime === 'text/csv';
+
+      if (!isValid) {
+        errors.push(`"${file.name}" skipped (upload PDF, XLSX, XLS, or CSV).`);
+        continue;
+      }
+      if (file.size > maxBytes) {
+        errors.push(`"${file.name}" exceeds the 25 MB limit.`);
+        continue;
+      }
+      accepted.push(file);
+    }
+
+    if (accepted.length > 0) {
+      setStoryFiles((prev) => [...prev, ...accepted]);
+    }
+    if (errors.length > 0) {
+      setStoryFileNotice(errors.join(' '));
+    }
+  };
 
   // Developer Handoff local state
   const [devTestCaseInput, setDevTestCaseInput] = useState('');
   const [devDescriptionInput, setDevDescriptionInput] = useState('');
   const [devModuleName, setDevModuleName] = useState('');
-  const [devDestination, setDevDestination] = useState<'active' | 'new_tab'>('active');
+  const [devDestination, setDevDestination] = useState<'active' | 'new_tab' | 'new_sheet'>('active');
   const [devTabTitle, setDevTabTitle] = useState('Dev_Handoff_Test_Cases');
+  const [newDevSheetTitle, setNewDevSheetTitle] = useState('');
+
+  const effectiveStoryDestination: 'active' | 'new_tab' | 'new_sheet' = activeSheetTitle
+    ? storyDestination
+    : 'new_sheet';
+  const effectiveDevDestination: 'active' | 'new_tab' | 'new_sheet' = activeSheetTitle
+    ? devDestination
+    : 'new_sheet';
 
   // Missing Scenarios filter state
   const [suggestionTypeFilter, setSuggestionTypeFilter] = useState<'all' | 'negative' | 'positive'>('all');
+
+  // Sync inferred ID prefix & start number when switching active spreadsheet tabs
+  useEffect(() => {
+    setIdPrefixOverride(null);
+    setStartNumOverride(null);
+  }, [activeSheetTitle]);
 
   const effectivePrefix = idPrefixOverride ?? defaultIdPrefix;
   const effectiveStartNum = startNumOverride ?? defaultStartNumber;
@@ -280,12 +437,12 @@ export function MentorPanel({
     ? 'Moderate'
     : 'Needs coverage';
   const coverageStatusColor = !hasCoverageData
-    ? 'text-slate-500'
+    ? 'text-zinc-500'
     : projectedCoveragePct >= 80
-    ? 'text-emerald-700'
+    ? 'text-[#10B981]'
     : projectedCoveragePct >= 50
-    ? 'text-amber-700'
-    : 'text-red-700';
+    ? 'text-[#F59E0B]'
+    : 'text-[#EF4444]';
 
   const existingNegCount = suggestCoverageSummary?.existingNegativeCount ?? 0;
   const existingPosCount = suggestCoverageSummary?.existingPositiveCount ?? 0;
@@ -326,8 +483,16 @@ export function MentorPanel({
   };
 
   const tabs: Array<{ id: MentorTab; label: string; icon: typeof ClipboardCheck; count?: number }> = [
+    { id: 'agent', label: 'AI Agent', icon: Bot, count: agentMessages.length || undefined },
     { id: 'review', label: 'Review', icon: ClipboardCheck },
     { id: 'story', label: 'Story', icon: FilePlus2, count: storyCases.length || undefined },
+    {
+      id: 'media',
+      label: 'Media & E2E',
+      icon: Video,
+      count: mediaResult?.testCases.length || undefined,
+    },
+    { id: 'pwdocs', label: 'PW Docs', icon: BookOpen },
     { id: 'devhandoff', label: 'Dev Notes', icon: Code2, count: devCases.length || undefined },
     {
       id: 'suggestions',
@@ -342,7 +507,7 @@ export function MentorPanel({
     return (
       <section
         aria-label="QA AI Mentor Panel"
-        className="w-12 shrink-0 bg-white border-l border-slate-200 flex flex-col items-center py-3 gap-1.5 h-full overflow-hidden transition-[width] duration-200"
+        className="hidden lg:flex w-12 shrink-0 bg-white border-l border-stone-200 flex-col items-center py-3 gap-1.5 h-full overflow-hidden transition-[width] duration-200"
       >
         <button
           type="button"
@@ -378,7 +543,7 @@ export function MentorPanel({
               >
                 <Icon className="w-4 h-4" />
                 {tab.count !== undefined && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded bg-emerald-600 text-white font-mono text-[9px] font-semibold leading-[14px] text-center tabular-nums">
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded bg-[#3730A3] text-white font-mono text-[9px] font-semibold leading-[14px] text-center tabular-nums">
                     {tab.count}
                   </span>
                 )}
@@ -393,13 +558,45 @@ export function MentorPanel({
   return (
     <section
       aria-label="QA AI Mentor Panel"
-      className={`${
-        isExpanded ? 'w-[720px]' : 'w-[460px]'
-      } shrink-0 bg-white border-l border-slate-200 flex flex-col h-full overflow-hidden transition-[width] duration-200`}
+      className={`fixed inset-x-0 top-12 bottom-[54px] md:top-14 md:bottom-0 z-30 w-full lg:static lg:inset-auto lg:z-auto ${
+        isExpanded ? 'lg:w-[720px]' : 'lg:w-[460px]'
+      } shrink-0 bg-white lg:border-l border-stone-200 flex flex-col lg:h-full overflow-hidden transition-[width] duration-200`}
     >
-      {/* Panel Header + Segmented Navigation */}
-      <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50/70 shrink-0">
-        <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 rounded-lg overflow-x-auto">
+      {/* Panel Header + Full Wrapped Navigation (all 7 tools visible, zero horizontal scrollbar) */}
+      <div className="px-3 sm:px-4 pt-2.5 pb-2.5 border-b border-stone-200 space-y-2 bg-[#FAFAF9] shrink-0">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-display text-xs font-semibold text-[#18181B] tracking-tight">
+            QA AI Mentor Tools
+          </span>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={onToggleExpand}
+              title={isExpanded ? 'Compact panel width' : 'Expand staging panel'}
+              aria-label={isExpanded ? 'Compact panel width' : 'Expand staging panel'}
+              className="hidden lg:inline-flex p-1.5 text-zinc-500 hover:text-[#18181B] rounded-md hover:bg-stone-200/70 transition-colors cursor-pointer shrink-0"
+            >
+              {isExpanded ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleMinimize}
+              title="Minimize panel"
+              aria-label="Minimize QA AI Mentor panel"
+              className="min-h-[36px] min-w-[36px] lg:min-h-0 lg:min-w-0 p-1.5 inline-flex items-center justify-center text-zinc-500 hover:text-[#18181B] rounded-md hover:bg-stone-200/70 transition-colors cursor-pointer shrink-0"
+            >
+              <PanelRightClose className="w-4 h-4 lg:w-3.5 lg:h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-stone-200/70 rounded-lg">
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -410,14 +607,14 @@ export function MentorPanel({
                 onClick={() => onTabChange(tab.id)}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white text-[#3730A3] shadow-xs font-semibold'
+                    : 'text-zinc-600 hover:text-[#18181B] hover:bg-white/60'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className="w-3.5 h-3.5 shrink-0" />
                 <span>{tab.label}</span>
                 {tab.count !== undefined && (
-                  <span className="font-mono text-[10px] text-emerald-700 tabular-nums">
+                  <span className="font-mono text-[10px] text-[#F97316] font-semibold tabular-nums">
                     {tab.count}
                   </span>
                 )}
@@ -425,36 +622,21 @@ export function MentorPanel({
             );
           })}
         </div>
-
-        <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={onToggleExpand}
-            title={isExpanded ? 'Compact panel width' : 'Expand staging panel'}
-            aria-label={isExpanded ? 'Compact panel width' : 'Expand staging panel'}
-            className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-200/60 transition-colors cursor-pointer shrink-0"
-          >
-            {isExpanded ? (
-              <Minimize2 className="w-3.5 h-3.5" />
-            ) : (
-              <Maximize2 className="w-3.5 h-3.5" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleMinimize}
-            title="Minimize panel"
-            aria-label="Minimize QA AI Mentor panel"
-            className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-200/60 transition-colors cursor-pointer shrink-0"
-          >
-            <PanelRightClose className="w-3.5 h-3.5" />
-          </button>
-        </div>
       </div>
 
       {/* Panel Content */}
-      <div className="flex-1 overflow-y-auto p-5">
+      <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+        {/* ================= TAB 0: INTERACTIVE PLAYWRIGHT & QA AI AGENT ================= */}
+        {activeTab === 'agent' && (
+          <QAAgentTab
+            messages={agentMessages}
+            onMessagesChange={onAgentMessagesChange}
+            workspaceContext={agentWorkspaceContext}
+            prefillPrompt={agentPrefill}
+            onConsumePrefill={onConsumeAgentPrefill}
+          />
+        )}
+
         {/* ================= TAB 1: SENIOR QA REVIEW ================= */}
         {activeTab === 'review' && (
           <div className="space-y-6">
@@ -473,7 +655,7 @@ export function MentorPanel({
                 type="button"
                 onClick={onRunReview}
                 disabled={selectedRowCount === 0 || isReviewLoading}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#3730A3] rounded-md hover:bg-[#312E81] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
               >
                 {isReviewLoading ? (
                   <>
@@ -630,16 +812,16 @@ export function MentorPanel({
                   </div>
                 )}
 
-                {/* Senior QA Mentor Tips */}
+                {/* Senior QA Mentor Tips (Warm Coral #F97316 coaching accent) */}
                 {reviewResult.mentorTips.length > 0 && (
                   <div className="space-y-2">
-                    <h3 className="font-display text-xs font-semibold text-slate-900">
+                    <h3 className="font-display text-xs font-semibold text-[#18181B]">
                       Senior QA Learning Tips
                     </h3>
-                    <ul className="space-y-2 border border-emerald-200 bg-emerald-50/50 rounded-lg p-4">
+                    <ul className="space-y-2 border border-[#F97316]/30 bg-[#FFF7ED] rounded-lg p-4">
                       {reviewResult.mentorTips.map((tip, i) => (
-                        <li key={i} className="text-xs text-slate-800 leading-relaxed flex gap-2">
-                          <span className="font-mono text-emerald-700 font-semibold shrink-0">
+                        <li key={i} className="text-xs text-[#18181B] leading-relaxed flex gap-2">
+                          <span className="font-mono text-[#F97316] font-semibold shrink-0">
                             0{i + 1}.
                           </span>
                           <span>{tip}</span>
@@ -658,18 +840,91 @@ export function MentorPanel({
           <div className="space-y-5">
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900">
-                Create Test Cases from User Story
+                Create Test Cases from Story, PDF or Excel
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Paste a user story and acceptance criteria to draft, edit, and write executable test cases directly to Google Sheets.
+                Paste a user story or upload requirement PDF / Excel files to draft, edit, export, or sync executable test cases.
               </p>
             </div>
 
-            {/* User Story Input Form */}
+            {/* User Story & Document Input Form */}
             <div className="space-y-3 border border-slate-200 rounded-lg p-4 bg-slate-50/60">
+              {/* Upload Requirement PDF / Excel */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-700">
+                    Upload PDF or Excel / CSV <span className="text-slate-400 font-normal">(optional)</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => storyFileInputRef.current?.click()}
+                    disabled={isStoryLoading}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-[#3730A3] bg-[#EEF2FF] border border-[#3730A3]/20 rounded-md hover:bg-[#3730A3]/15 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Upload PDF / Excel</span>
+                  </button>
+                  <input
+                    ref={storyFileInputRef}
+                    type="file"
+                    multiple
+                    accept=".pdf,.xlsx,.xls,.csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                    onChange={(e) => {
+                      if (e.target.files?.length) {
+                        addStoryDocuments(e.target.files);
+                      }
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </div>
+
+                {storyFileNotice && (
+                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
+                    {storyFileNotice}
+                  </p>
+                )}
+
+                {storyFiles.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {storyFiles.map((file, idx) => {
+                      const isPdf = file.name.toLowerCase().endsWith('.pdf');
+                      return (
+                        <div
+                          key={`${file.name}-${idx}`}
+                          className="inline-flex items-center gap-1.5 max-w-full px-2.5 py-1 bg-white border border-stone-200 rounded-md text-[11px] text-[#18181B]"
+                        >
+                          {isPdf ? (
+                            <FileText className="w-3.5 h-3.5 text-[#EF4444] shrink-0" />
+                          ) : (
+                            <FileSpreadsheet className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
+                          )}
+                          <span className="truncate max-w-[180px] font-medium">{file.name}</span>
+                          <span className="font-mono text-[10px] text-zinc-400 shrink-0">
+                            {file.size < 1024 * 1024
+                              ? `${Math.max(1, Math.round(file.size / 1024))} KB`
+                              : `${(file.size / (1024 * 1024)).toFixed(1)} MB`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setStoryFiles((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            aria-label={`Remove ${file.name}`}
+                            className="text-zinc-400 hover:text-[#EF4444] cursor-pointer shrink-0"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               <div className="space-y-1">
                 <label htmlFor="story-input" className="block text-xs font-medium text-slate-700">
-                  User Story
+                  User Story {storyFiles.length > 0 && <span className="text-slate-400 font-normal">(optional when files attached)</span>}
                 </label>
                 <textarea
                   id="story-input"
@@ -695,8 +950,12 @@ export function MentorPanel({
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <div className="space-y-1">
+              <div
+                className={`grid grid-cols-1 ${
+                  isExpanded ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+                } gap-2.5`}
+              >
+                <div className={`space-y-1 ${isExpanded ? '' : 'sm:col-span-2'}`}>
                   <label htmlFor="story-module" className="block text-[11px] font-medium text-slate-600">
                     Module / Section
                   </label>
@@ -744,7 +1003,7 @@ export function MentorPanel({
                         countMode === 'custom' ? 'w-3/5' : 'w-full'
                       } px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:border-slate-400`}
                     >
-                      <option value="auto">Auto (By requirement)</option>
+                      <option value="auto">Auto (Smart)</option>
                       <option value="custom">Custom count</option>
                     </select>
                     {countMode === 'custom' && (
@@ -778,8 +1037,8 @@ export function MentorPanel({
                         onClick={() => toggleCoverage(area)}
                         className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
                           checked
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                            ? 'bg-[#3730A3] text-white border-[#3730A3]'
+                            : 'bg-white text-zinc-600 border-stone-200 hover:border-[#3730A3]/40'
                         }`}
                       >
                         {area}
@@ -790,14 +1049,17 @@ export function MentorPanel({
               </div>
 
               <div className="pt-1 flex items-center justify-between gap-2">
-                <span className="text-[11px] text-slate-500">
+                <span className="text-[11px] text-zinc-500">
                   {countMode === 'auto'
                     ? 'Count adapts automatically to requirement complexity'
                     : `Generating exactly ${customCount} test case${customCount === 1 ? '' : 's'}`}
                 </span>
                 <button
                   type="button"
-                  disabled={!userStory.trim() || isStoryLoading}
+                  disabled={
+                    (!userStory.trim() && !acceptanceCriteria.trim() && storyFiles.length === 0) ||
+                    isStoryLoading
+                  }
                   onClick={() =>
                     onGenerateFromStory({
                       userStory,
@@ -808,9 +1070,10 @@ export function MentorPanel({
                       coverageAreas,
                       countMode,
                       count: countMode === 'custom' ? customCount : undefined,
+                      files: storyFiles.length > 0 ? storyFiles : undefined,
                     })
                   }
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#3730A3] rounded-md hover:bg-[#312E81] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
                 >
                   {isStoryLoading ? (
                     <>
@@ -820,7 +1083,11 @@ export function MentorPanel({
                   ) : (
                     <>
                       <FilePlus2 className="w-3.5 h-3.5" />
-                      <span>Generate Test Cases</span>
+                      <span>
+                        {storyFiles.length > 0
+                          ? `Generate from ${storyFiles.length} File${storyFiles.length === 1 ? '' : 's'}`
+                          : 'Generate Test Cases'}
+                      </span>
                     </>
                   )}
                 </button>
@@ -838,177 +1105,263 @@ export function MentorPanel({
             {storyCases.length > 0 && (
               <div className="space-y-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
-                  <div className="text-xs text-slate-600 font-mono tabular-nums">
-                    {selectedStoryCount} of {storyCases.length} selected
-                  </div>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const chosen = storyCases.filter((c) => c.selected);
-                        const list = chosen.length > 0 ? chosen : storyCases;
-                        exportStoryCasesToCsv(list, moduleName || 'user_story_test_cases');
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
-                    >
-                      <Download className="w-3.5 h-3.5 text-slate-500" />
-                      <span>Export CSV</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const chosen = storyCases.filter((c) => c.selected);
-                        const list = chosen.length > 0 ? chosen : storyCases;
-                        exportStoryCasesToPdf(
-                          list,
-                          moduleName ? `${moduleName} — Test Cases` : 'User Story Test Cases',
-                          activeSheetTitle ? `Linked sheet: ${activeSheetTitle}` : 'QA AI Mentor',
-                          moduleName || 'user_story_test_cases'
-                        );
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
-                    >
-                      <FileText className="w-3.5 h-3.5 text-slate-500" />
-                      <span>Export PDF</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onAddBlankStoryCase}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Add row</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Post-Generation Suggestions & Refinement Panel */}
-                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 font-display">
-                      <MessageSquarePlus className="w-3.5 h-3.5 text-emerald-700" />
-                      <span>Give Suggestions or Add Missing Cases</span>
+                  <div className="flex items-center gap-2.5 text-xs text-slate-600">
+                    <span className="font-mono tabular-nums">
+                      {selectedStoryCount} of {storyCases.length} selected
                     </span>
-                    <span className="text-[11px] text-slate-500">
-                      Post-generation refinement
-                    </span>
-                  </div>
-
-                  <textarea
-                    rows={2}
-                    value={postSuggestionInput}
-                    onChange={(e) => setPostSuggestionInput(e.target.value)}
-                    placeholder="Suggest improvements or extra scenarios (e.g. add mobile UI responsiveness checks, split invalid date errors, or leave blank to let AI suggest missing cases)..."
-                    className="w-full px-2.5 py-2 text-xs bg-white border border-slate-200 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-400 leading-relaxed"
-                  />
-
-                  <div className="flex flex-wrap items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      disabled={isStorySuggesting || !postSuggestionInput.trim()}
-                      onClick={() => {
-                        onApplyStorySuggestion({
-                          userStory,
-                          acceptanceCriteria,
-                          moduleName,
-                          idPrefix: effectivePrefix,
-                          userSuggestion: postSuggestionInput,
-                          mode: 'refine',
-                        });
-                        setPostSuggestionInput('');
-                      }}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
-                    >
-                      {isStorySuggesting ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Wand2 className="w-3.5 h-3.5 text-slate-600" />
-                      )}
-                      <span>Refine Existing</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isStorySuggesting}
-                      onClick={() => {
-                        onApplyStorySuggestion({
-                          userStory,
-                          acceptanceCriteria,
-                          moduleName,
-                          idPrefix: effectivePrefix,
-                          userSuggestion: postSuggestionInput,
-                          mode: 'append',
-                        });
-                        setPostSuggestionInput('');
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
-                    >
-                      {isStorySuggesting ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>Applying...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>
-                            {postSuggestionInput.trim()
-                              ? 'Add Cases from Suggestion'
-                              : 'AI Suggest More Cases'}
-                          </span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-
-                  {storySuggestionNote && (
-                    <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2.5 py-1.5 leading-relaxed">
-                      {storySuggestionNote}
-                    </p>
-                  )}
-                </div>
-
-                {/* Write Destination Selector */}
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1 p-0.5 bg-slate-200/80 rounded-md">
                       <button
                         type="button"
-                        onClick={() => setStoryDestination('active')}
-                        disabled={!activeSheetTitle}
-                        className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer disabled:opacity-40 ${
-                          storyDestination === 'active'
-                            ? 'bg-white text-slate-900 shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
+                        onClick={() =>
+                          onToggleAllStoryCases(selectedStoryCount < storyCases.length)
+                        }
+                        className="text-[11px] font-medium text-[#3730A3] hover:text-[#312E81] cursor-pointer whitespace-nowrap"
                       >
-                        Append to {activeSheetTitle || 'Active Tab'}
+                        {selectedStoryCount < storyCases.length ? 'Select all' : 'Deselect all'}
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const chosen = storyCases.filter((c) => c.selected);
+                          const list = chosen.length > 0 ? chosen : storyCases;
+                          exportStoryCasesToCsv(list, moduleName || 'user_story_test_cases');
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-zinc-700 bg-white border border-stone-200 rounded-md hover:bg-[#FAFAF9] cursor-pointer whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5 text-zinc-500" />
+                        <span>Export CSV</span>
                       </button>
                       <button
                         type="button"
-                        onClick={() => setStoryDestination('new_tab')}
-                        className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
-                          storyDestination === 'new_tab'
-                            ? 'bg-white text-slate-900 shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
+                        onClick={() => {
+                          const chosen = storyCases.filter((c) => c.selected);
+                          const list = chosen.length > 0 ? chosen : storyCases;
+                          exportStoryCasesToPdf(
+                            list,
+                            moduleName ? `${moduleName} — Test Cases` : 'User Story Test Cases',
+                            activeSheetTitle ? `Linked sheet: ${activeSheetTitle}` : 'QA AI Mentor',
+                            moduleName || 'user_story_test_cases'
+                          );
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-zinc-700 bg-white border border-stone-200 rounded-md hover:bg-[#FAFAF9] cursor-pointer whitespace-nowrap"
                       >
-                        Write to Custom Tab
+                        <FileText className="w-3.5 h-3.5 text-zinc-500" />
+                        <span>Export PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onAddBlankStoryCase}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-zinc-700 bg-white border border-stone-200 rounded-md hover:bg-[#FAFAF9] cursor-pointer whitespace-nowrap"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add row</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Post-Generation Suggestions & Refinement Panel */}
+                  <div className="p-3.5 bg-[#FAFAF9] border border-stone-200 rounded-lg space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#18181B] font-display">
+                        <MessageSquarePlus className="w-3.5 h-3.5 text-[#F97316]" />
+                        <span>Give Suggestions or Add Missing Cases</span>
+                      </span>
+                      <span className="text-[11px] text-zinc-500">
+                        Post-generation refinement
+                      </span>
+                    </div>
+
+                    <textarea
+                      rows={2}
+                      value={postSuggestionInput}
+                      onChange={(e) => setPostSuggestionInput(e.target.value)}
+                      placeholder="Suggest improvements or extra scenarios (e.g. add mobile UI responsiveness checks, split invalid date errors, or leave blank to let AI suggest missing cases)..."
+                      className="w-full px-2.5 py-2 text-xs bg-white border border-stone-200 rounded-md text-[#18181B] placeholder:text-zinc-400 focus:outline-none focus:border-[#3730A3] leading-relaxed"
+                    />
+
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        disabled={isStorySuggesting || !postSuggestionInput.trim()}
+                        onClick={() => {
+                          onApplyStorySuggestion({
+                            userStory,
+                            acceptanceCriteria,
+                            moduleName,
+                            idPrefix: effectivePrefix,
+                            userSuggestion: postSuggestionInput,
+                            mode: 'refine',
+                          });
+                          setPostSuggestionInput('');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-zinc-700 bg-white border border-stone-200 rounded-md hover:bg-[#FAFAF9] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                      >
+                        {isStorySuggesting ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Wand2 className="w-3.5 h-3.5 text-zinc-600" />
+                        )}
+                        <span>Refine Existing</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isStorySuggesting}
+                        onClick={() => {
+                          onApplyStorySuggestion({
+                            userStory,
+                            acceptanceCriteria,
+                            moduleName,
+                            idPrefix: effectivePrefix,
+                            userSuggestion: postSuggestionInput,
+                            mode: 'append',
+                          });
+                          setPostSuggestionInput('');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#F97316] rounded-md hover:bg-[#EA580C] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                      >
+                        {isStorySuggesting ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>Applying...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>
+                              {postSuggestionInput.trim()
+                                ? 'Add Cases from Suggestion'
+                                : 'AI Suggest More Cases'}
+                            </span>
+                          </>
+                        )}
                       </button>
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={selectedStoryCount === 0 || !activeSheetTitle}
-                      onClick={() => onCommitStoryCases(storyDestination, newTabTitle)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>Save {selectedStoryCount} to Sheet</span>
-                    </button>
+                    {storySuggestionNote && (
+                      <p className="text-[11px] text-[#18181B] bg-[#FFF7ED] border border-[#F97316]/30 rounded px-2.5 py-1.5 leading-relaxed">
+                        {storySuggestionNote}
+                      </p>
+                    )}
                   </div>
 
-                  {storyDestination === 'new_tab' && (
+                  {/* Write Destination Selector */}
+                  <div className="p-3 bg-[#FAFAF9] border border-stone-200 rounded-lg space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1 p-0.5 bg-stone-200/80 rounded-md flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => setStoryDestination('active')}
+                          disabled={!activeSheetTitle}
+                          title={
+                            activeSheetTitle
+                              ? `Append to ${activeSheetTitle}`
+                              : 'Select a Google Sheet from the sidebar to append to an existing tab'
+                          }
+                          className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
+                            effectiveStoryDestination === 'active'
+                              ? 'bg-white text-[#3730A3] shadow-xs font-semibold'
+                              : 'text-zinc-600 hover:text-[#18181B]'
+                          }`}
+                        >
+                          Append to {activeSheetTitle || 'Active Tab'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStoryDestination('new_tab')}
+                          disabled={!activeSheetTitle}
+                          title={
+                            activeSheetTitle
+                              ? 'Create or append to a custom tab in the open spreadsheet'
+                              : 'Select a Google Sheet first, or use Create New Sheet'
+                          }
+                          className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
+                            effectiveStoryDestination === 'new_tab'
+                              ? 'bg-white text-[#3730A3] shadow-xs font-semibold'
+                              : 'text-zinc-600 hover:text-[#18181B]'
+                          }`}
+                        >
+                          Custom Tab
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStoryDestination('new_sheet')}
+                          className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                            effectiveStoryDestination === 'new_sheet'
+                              ? 'bg-white text-[#3730A3] shadow-xs font-semibold'
+                              : 'text-zinc-600 hover:text-[#18181B]'
+                          }`}
+                        >
+                          New Google Sheet
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={selectedStoryCount === 0}
+                        onClick={() =>
+                          onCommitStoryCases(
+                            effectiveStoryDestination,
+                            newTabTitle,
+                            newStorySheetTitle.trim() ||
+                              (moduleName.trim()
+                                ? `${moduleName.trim()} — Test Cases`
+                                : 'User Story Test Cases')
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#3730A3] rounded-md hover:bg-[#312E81] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>
+                          {effectiveStoryDestination === 'new_sheet'
+                            ? `Create Sheet & Save ${selectedStoryCount}`
+                            : `Save ${selectedStoryCount} to Sheet`}
+                        </span>
+                      </button>
+                    </div>
+
+                  {effectiveStoryDestination === 'new_sheet' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div className="flex items-center gap-2">
+                        <label
+                          htmlFor="story-new-sheet-title"
+                          className="text-xs text-slate-600 whitespace-nowrap"
+                        >
+                          Sheet name:
+                        </label>
+                        <input
+                          id="story-new-sheet-title"
+                          type="text"
+                          value={newStorySheetTitle}
+                          onChange={(e) => setNewStorySheetTitle(e.target.value)}
+                          placeholder={
+                            moduleName.trim()
+                              ? `${moduleName.trim()} — Test Cases`
+                              : 'User Story Test Cases'
+                          }
+                          className="flex-1 min-w-0 px-2.5 py-1 text-xs bg-white border border-slate-200 rounded text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-400"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <label
+                          htmlFor="custom-tab-name"
+                          className="text-xs text-slate-600 whitespace-nowrap"
+                        >
+                          Tab name:
+                        </label>
+                        <input
+                          id="custom-tab-name"
+                          type="text"
+                          value={newTabTitle}
+                          onChange={(e) => setNewTabTitle(e.target.value)}
+                          className="flex-1 min-w-0 px-2.5 py-1 text-xs font-mono bg-white border border-slate-200 rounded text-slate-900 focus:outline-none focus:border-slate-400"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {effectiveStoryDestination === 'new_tab' && (
                     <div className="flex items-center gap-2">
                       <label htmlFor="custom-tab-name" className="text-xs text-slate-600 whitespace-nowrap">
                         Tab name:
@@ -1020,6 +1373,23 @@ export function MentorPanel({
                         onChange={(e) => setNewTabTitle(e.target.value)}
                         className="flex-1 px-2.5 py-1 text-xs font-mono bg-white border border-slate-200 rounded text-slate-900 focus:outline-none focus:border-slate-400"
                       />
+                    </div>
+                  )}
+
+                  {!activeSheetTitle && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/80 text-[11px] text-slate-600">
+                      <span>
+                        No existing spreadsheet selected — saving will create a new Google Sheet in your Drive and open it here.
+                      </span>
+                      {onOpenSidebar && (
+                        <button
+                          type="button"
+                          onClick={onOpenSidebar}
+                          className="text-emerald-700 hover:text-emerald-900 font-medium cursor-pointer whitespace-nowrap"
+                        >
+                          Or pick an existing sheet
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1058,14 +1428,33 @@ export function MentorPanel({
                             {tc.category} · {tc.priority}
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => onRemoveStoryCase(tc.localId)}
-                          title="Remove test case"
-                          className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {onAskAgentAboutCase && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onAskAgentAboutCase(
+                                  `I have a doubt about generated test case ${tc.test_id || 'this case'} ("${tc.description}"): please explain the steps, test data, expected result, and suggest improvements.`,
+                                  'generated',
+                                  false
+                                )
+                              }
+                              title={`Ask AI a doubt about ${tc.test_id || 'this test case'}`}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-[#3730A3] bg-[#EEF2FF] border border-[#3730A3]/20 rounded hover:bg-[#3730A3]/15 cursor-pointer"
+                            >
+                              <Bot className="w-3 h-3 text-[#F97316]" />
+                              <span>Ask AI</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onRemoveStoryCase(tc.localId)}
+                            title="Remove test case"
+                            className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 gap-2 text-xs">
@@ -1148,6 +1537,52 @@ export function MentorPanel({
               </div>
             )}
           </div>
+        )}
+
+        {/* ================= TAB 2A: MEDIA QA (SCREENSHOT & VIDEO) + PLAYWRIGHT JS ================= */}
+        {activeTab === 'media' && (
+          <MediaAutomationTab
+            activeSheetTitle={activeSheetTitle}
+            defaultIdPrefix={effectivePrefix}
+            defaultStartNumber={effectiveStartNum}
+            mediaResult={mediaResult}
+            isMediaLoading={isMediaLoading}
+            mediaError={mediaError}
+            isRegeneratingSpec={isRegeneratingSpec}
+            savedSpecPath={savedSpecPath}
+            onAnalyzeMedia={onAnalyzeMedia}
+            onUpdateMediaCase={onUpdateMediaCase}
+            onRemoveMediaCase={onRemoveMediaCase}
+            onAddBlankMediaCase={onAddBlankMediaCase}
+            onToggleAllMediaCases={onToggleAllMediaCases}
+            onCommitMediaCases={onCommitMediaCases}
+            onPolishMediaActualResult={(tc) => onPolishStagedActualResult('media', tc)}
+            onUpdatePlaywrightSpec={onUpdatePlaywrightSpec}
+            onRegeneratePlaywright={onRegeneratePlaywright}
+            onSavePlaywrightSpec={onSavePlaywrightSpec}
+            uploadedMediaHistory={uploadedMediaHistory}
+            activeMediaUploadId={activeMediaUploadId}
+            onSelectSavedUpload={onSelectSavedUpload}
+            onDeleteSavedUpload={onDeleteSavedUpload}
+            onOpenPlaywrightDocs={() => onTabChange('pwdocs')}
+            onOpenSidebar={onOpenSidebar}
+            onAskAgentAboutCase={
+              onAskAgentAboutCase
+                ? (prompt) => onAskAgentAboutCase(prompt, 'generated', false)
+                : undefined
+            }
+          />
+        )}
+
+        {/* ================= TAB 2A-2: PLAYWRIGHT OFFICIAL DOCS & EMBEDDED AI AGENT ================= */}
+        {activeTab === 'pwdocs' && (
+          <PlaywrightDocsTab
+            agentMessages={agentMessages}
+            onAgentMessagesChange={onAgentMessagesChange}
+            agentWorkspaceContext={agentWorkspaceContext}
+            agentPrefill={agentPrefill}
+            onConsumeAgentPrefill={onConsumeAgentPrefill}
+          />
         )}
 
         {/* ================= TAB 2B: DEVELOPER TEST CASE & DESCRIPTION EXPLAINER ================= */}
@@ -1242,7 +1677,7 @@ export function MentorPanel({
                       startNumber: effectiveStartNum,
                     })
                   }
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#3730A3] rounded-md hover:bg-[#312E81] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
                 >
                   {isDevLoading ? (
                     <>
@@ -1340,8 +1775,19 @@ export function MentorPanel({
                 {devCases.length > 0 && (
                   <div className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <div className="text-xs text-slate-600 font-mono tabular-nums">
-                        {selectedDevCount} of {devCases.length} test case{devCases.length === 1 ? '' : 's'} ready
+                      <div className="flex items-center gap-2.5 text-xs text-slate-600">
+                        <span className="font-mono tabular-nums">
+                          {selectedDevCount} of {devCases.length} test case{devCases.length === 1 ? '' : 's'} ready
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onToggleAllDevCases(selectedDevCount < devCases.length)
+                          }
+                          className="text-[11px] font-medium text-emerald-700 hover:text-emerald-900 cursor-pointer whitespace-nowrap"
+                        >
+                          {selectedDevCount < devCases.length ? 'Select all' : 'Deselect all'}
+                        </button>
                       </div>
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <button
@@ -1387,13 +1833,13 @@ export function MentorPanel({
                     {/* Save to Google Sheet Bar */}
                     <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1 p-0.5 bg-slate-200/80 rounded-md">
+                        <div className="flex items-center gap-1 p-0.5 bg-slate-200/80 rounded-md flex-wrap">
                           <button
                             type="button"
                             onClick={() => setDevDestination('active')}
                             disabled={!activeSheetTitle}
-                            className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer disabled:opacity-40 ${
-                              devDestination === 'active'
+                            className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
+                              effectiveDevDestination === 'active'
                                 ? 'bg-white text-slate-900 shadow-xs'
                                 : 'text-slate-600 hover:text-slate-900'
                             }`}
@@ -1403,28 +1849,87 @@ export function MentorPanel({
                           <button
                             type="button"
                             onClick={() => setDevDestination('new_tab')}
-                            className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
-                              devDestination === 'new_tab'
+                            disabled={!activeSheetTitle}
+                            className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
+                              effectiveDevDestination === 'new_tab'
                                 ? 'bg-white text-slate-900 shadow-xs'
                                 : 'text-slate-600 hover:text-slate-900'
                             }`}
                           >
-                            Write to Custom Tab
+                            Custom Tab
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDevDestination('new_sheet')}
+                            className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                              effectiveDevDestination === 'new_sheet'
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            New Google Sheet
                           </button>
                         </div>
 
                         <button
                           type="button"
-                          disabled={selectedDevCount === 0 || !activeSheetTitle}
-                          onClick={() => onCommitDevCases(devDestination, devTabTitle)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                          disabled={selectedDevCount === 0}
+                          onClick={() =>
+                            onCommitDevCases(
+                              effectiveDevDestination,
+                              devTabTitle,
+                              newDevSheetTitle.trim() ||
+                                (devModuleName.trim()
+                                  ? `${devModuleName.trim()} — Dev Handoff Cases`
+                                  : 'Developer Handoff Test Cases')
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#3730A3] rounded-md hover:bg-[#312E81] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
                         >
                           <Send className="w-3.5 h-3.5" />
-                          <span>Save {selectedDevCount} to Sheet</span>
+                          <span>
+                            {effectiveDevDestination === 'new_sheet'
+                              ? `Create Sheet & Save ${selectedDevCount}`
+                              : `Save ${selectedDevCount} to Sheet`}
+                          </span>
                         </button>
                       </div>
 
-                      {devDestination === 'new_tab' && (
+                      {effectiveDevDestination === 'new_sheet' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div className="flex items-center gap-2">
+                            <label htmlFor="dev-new-sheet-title" className="text-xs text-slate-600 whitespace-nowrap">
+                              Sheet name:
+                            </label>
+                            <input
+                              id="dev-new-sheet-title"
+                              type="text"
+                              value={newDevSheetTitle}
+                              onChange={(e) => setNewDevSheetTitle(e.target.value)}
+                              placeholder={
+                                devModuleName.trim()
+                                  ? `${devModuleName.trim()} — Dev Handoff Cases`
+                                  : 'Developer Handoff Test Cases'
+                              }
+                              className="flex-1 min-w-0 px-2.5 py-1 text-xs bg-white border border-slate-200 rounded text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-400"
+                            />
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <label htmlFor="dev-custom-tab" className="text-xs text-slate-600 whitespace-nowrap">
+                              Tab name:
+                            </label>
+                            <input
+                              id="dev-custom-tab"
+                              type="text"
+                              value={devTabTitle}
+                              onChange={(e) => setDevTabTitle(e.target.value)}
+                              className="flex-1 min-w-0 px-2.5 py-1 text-xs font-mono bg-white border border-slate-200 rounded text-slate-900 focus:outline-none focus:border-slate-400"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {effectiveDevDestination === 'new_tab' && (
                         <div className="flex items-center gap-2">
                           <label htmlFor="dev-custom-tab" className="text-xs text-slate-600 whitespace-nowrap">
                             Tab name:
@@ -1436,6 +1941,23 @@ export function MentorPanel({
                             onChange={(e) => setDevTabTitle(e.target.value)}
                             className="flex-1 px-2.5 py-1 text-xs font-mono bg-white border border-slate-200 rounded text-slate-900 focus:outline-none focus:border-slate-400"
                           />
+                        </div>
+                      )}
+
+                      {!activeSheetTitle && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/80 text-[11px] text-slate-600">
+                          <span>
+                            No existing spreadsheet selected — saving will create a new Google Sheet in your Drive.
+                          </span>
+                          {onOpenSidebar && (
+                            <button
+                              type="button"
+                              onClick={onOpenSidebar}
+                              className="text-emerald-700 hover:text-emerald-900 font-medium cursor-pointer whitespace-nowrap"
+                            >
+                              Or pick an existing sheet
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1474,14 +1996,33 @@ export function MentorPanel({
                                 {tc.category} · {tc.priority}
                               </span>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => onRemoveDevCase(tc.localId)}
-                              title="Remove test case"
-                              className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {onAskAgentAboutCase && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onAskAgentAboutCase(
+                                      `I have a doubt about generated Dev Handoff test case ${tc.test_id || 'this case'} ("${tc.description}"): please explain how to test it, clarify expected vs actual results, and suggest improvements.`,
+                                      'generated',
+                                      false
+                                    )
+                                  }
+                                  title={`Ask AI a doubt about ${tc.test_id || 'this test case'}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-[#3730A3] bg-[#EEF2FF] border border-[#3730A3]/20 rounded hover:bg-[#3730A3]/15 cursor-pointer"
+                                >
+                                  <Bot className="w-3 h-3 text-[#F97316]" />
+                                  <span>Ask AI</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => onRemoveDevCase(tc.localId)}
+                                title="Remove test case"
+                                className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
 
                           <div className="grid grid-cols-1 gap-2 text-xs">
@@ -1584,7 +2125,7 @@ export function MentorPanel({
                 type="button"
                 onClick={onRunSuggest}
                 disabled={!activeSheetTitle || isSuggestLoading}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#3730A3] rounded-md hover:bg-[#312E81] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
               >
                 {isSuggestLoading ? (
                   <>
@@ -1783,6 +2324,15 @@ export function MentorPanel({
                     <span className="text-[11px] text-slate-500 font-mono tabular-nums whitespace-nowrap">
                       {selectedSuggestionCount}/{stagedSuggestions.length} selected
                     </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onToggleAllSuggestions(selectedSuggestionCount < stagedSuggestions.length)
+                      }
+                      className="text-[11px] font-medium text-emerald-700 hover:text-emerald-900 cursor-pointer whitespace-nowrap"
+                    >
+                      {selectedSuggestionCount < stagedSuggestions.length ? 'Select all' : 'Deselect all'}
+                    </button>
                   </div>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <button
@@ -1826,7 +2376,7 @@ export function MentorPanel({
                       type="button"
                       disabled={selectedSuggestionCount === 0}
                       onClick={onCommitSuggestions}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#3730A3] rounded-md hover:bg-[#312E81] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
                     >
                       <Send className="w-3.5 h-3.5" />
                       <span>Write to AI_Suggestions</span>
@@ -1912,14 +2462,33 @@ export function MentorPanel({
                               </button>
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => onRemoveSuggestion(item.localId)}
-                            title="Discard suggestion"
-                            className="p-1 text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {onAskAgentAboutCase && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onAskAgentAboutCase(
+                                    `I have a doubt about suggested missing scenario #${idx + 1} ("${item.description}"): why is this scenario important, how should I execute it, and what exact test data should I use?`,
+                                    'generated',
+                                    false
+                                  )
+                                }
+                                title={`Ask AI a doubt about scenario #${idx + 1}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-[#3730A3] bg-[#EEF2FF] border border-[#3730A3]/20 rounded hover:bg-[#3730A3]/15 cursor-pointer"
+                              >
+                                <Bot className="w-3 h-3 text-[#F97316]" />
+                                <span>Ask AI</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onRemoveSuggestion(item.localId)}
+                              title="Discard suggestion"
+                              className="p-1 text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
 
                         <div className="space-y-2">
@@ -1968,7 +2537,7 @@ export function MentorPanel({
                               onUpdateSuggestion(item.localId, { qa_mentor_tip: e.target.value })
                             }
                             placeholder="Why this matters (QA Mentor tip)"
-                            className="w-full px-2.5 py-1.5 text-[11px] bg-emerald-50/40 border border-emerald-200/80 rounded text-emerald-950"
+                            className="w-full px-2.5 py-1.5 text-[11px] bg-[#FFF7ED] border border-[#F97316]/30 rounded text-[#18181B]"
                           />
                         </div>
                       </div>
@@ -1985,10 +2554,10 @@ export function MentorPanel({
           <div className="space-y-5">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 className="font-display text-base font-semibold text-slate-900">
+                <h2 className="font-display text-base font-semibold text-[#18181B]">
                   Fill Test Data for Active Row
                 </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-zinc-500 mt-0.5">
                   {activeRowIndex !== null
                     ? `Active row: Row ${activeRowIndex} in ${activeSheetTitle || 'sheet'}`
                     : 'Click any test case row (Row 2+) in the grid first.'}
@@ -1998,7 +2567,7 @@ export function MentorPanel({
                 type="button"
                 onClick={onRunFillTestData}
                 disabled={activeRowIndex === null || isFillLoading}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#3730A3] rounded-md hover:bg-[#312E81] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
               >
                 {isFillLoading ? (
                   <>
@@ -2096,7 +2665,7 @@ export function MentorPanel({
                     type="button"
                     disabled={!fillDraft.generatedTestData.trim()}
                     onClick={onCommitFillTestData}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#3730A3] rounded-md hover:bg-[#312E81] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
                   >
                     <Send className="w-3.5 h-3.5" />
                     <span>Write to {fillDraft.targetA1}</span>

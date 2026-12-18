@@ -138,7 +138,108 @@ export interface FillTestDataDraft {
   targetA1: string;
 }
 
-export type MentorTab = 'review' | 'story' | 'devhandoff' | 'suggestions' | 'testdata';
+export interface MediaQACheck {
+  id: string;
+  category: 'UI Check' | 'Functional' | 'Validation' | 'Accessibility' | 'Performance/State' | string;
+  status: 'pass' | 'warning' | 'issue';
+  title: string;
+  finding: string;
+  recommendation: string;
+}
+
+export interface FutureAutomationItem {
+  phase: string;
+  title: string;
+  detail: string;
+  playwrightFeature: string;
+}
+
+export interface MediaQAAnalysisResult {
+  mediaSummary: string;
+  analyzedFiles?: string[];
+  checks: MediaQACheck[];
+  testCases: StagedStoryTestCase[];
+  playwrightSpec: string;
+  suggestedFileName: string;
+  futureScope: FutureAutomationItem[];
+}
+
+export interface PlaywrightDocTopic {
+  title: string;
+  url: string;
+  category: string;
+  description: string;
+}
+
+export interface PlaywrightDocSection {
+  id: string;
+  heading: string;
+  content: string;
+}
+
+export interface PlaywrightDocPage {
+  title: string;
+  url: string;
+  sections: PlaywrightDocSection[];
+  fetchedAt: string;
+}
+
+export interface PlaywrightDocSummary {
+  title: string;
+  simpleSummary: string;
+  keyPoints: string[];
+  stepByStep: string[];
+  codeExample: string;
+  qaTip: string;
+  sourceUrl: string;
+}
+
+export type QAAgentScope = 'all' | 'playwright' | 'imported' | 'generated';
+export type QAAgentMode = 'doubt' | 'error_fix' | 'deep_study';
+
+export interface QAAgentSource {
+  title: string;
+  url: string;
+}
+
+export interface QAAgentMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  sources?: QAAgentSource[];
+  scope?: QAAgentScope;
+  mode?: QAAgentMode;
+  usedWebSearch?: boolean;
+  timestamp: string;
+}
+
+export interface QAAgentWorkspaceContext {
+  spreadsheetTitle?: string | null;
+  tabTitle?: string | null;
+  headers?: string[];
+  importedRowCount?: number;
+  activeRowNumber?: number | null;
+  selectedRowNumbers?: number[];
+  importedRows?: Array<{ rowNumber: number; values: string[] }>;
+  generatedStoryCases?: StagedStoryTestCase[];
+  generatedMediaCases?: StagedStoryTestCase[];
+  generatedDevCases?: StagedStoryTestCase[];
+  stagedSuggestions?: StagedSuggestion[];
+  playwrightSpec?: string | null;
+  activeDocTitle?: string | null;
+  activeDocUrl?: string | null;
+  activeDocContent?: string | null;
+}
+
+export type MentorTab =
+  | 'agent'
+  | 'review'
+  | 'story'
+  | 'media'
+  | 'pwdocs'
+  | 'devhandoff'
+  | 'suggestions'
+  | 'testdata';
 
 export interface WriteConfirmationPayload {
   title: string;
@@ -152,9 +253,121 @@ export interface WriteConfirmationPayload {
   onConfirm: () => Promise<void>;
 }
 
+export type WorkspaceView = 'dashboard' | 'redmine' | 'sheets' | 'ailab' | 'users';
+
+export type AiLabRecordKind = 'chat' | 'research' | 'doc' | 'transcript';
+
+export type AiLabSubTab = 'chat' | 'research' | 'voice' | 'transcribe' | 'docs';
+
+export interface AiLabRecord {
+  id: string;
+  kind: AiLabRecordKind;
+  title: string;
+  model: string;
+  summary: string;
+  payloadJson: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type RedmineStatus = 'pending' | 'complete';
+
+export type RedminePriority = 'High' | 'Medium' | 'Low';
+
+export interface RedmineIssue {
+  id: string;
+  issueKey: string;
+  title: string;
+  url: string;
+  status: RedmineStatus;
+  percentage: number;
+  priority: RedminePriority;
+  dueDate: string;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface RedmineStorePayload {
+  issues: RedmineIssue[];
+  alertEmail: string;
+  autoEmailEnabled: boolean;
+  lastAlertSentAt: string | null;
+  smtpConfigured: boolean;
+}
+
+export interface RedmineAlertEmailResult {
+  sentViaServer: boolean;
+  smtpConfigured: boolean;
+  skipped?: boolean;
+  recipient: string;
+  subject: string;
+  textBody: string;
+  gmailComposeUrl: string;
+  mailtoUrl: string;
+  pendingCount: number;
+  issueNumbers: string[];
+  sentAt: string | null;
+  message: string;
+}
+
+export interface RedmineMutationResponse {
+  issue: RedmineIssue;
+  issues: RedmineIssue[];
+  autoEmailAlert?: RedmineAlertEmailResult | null;
+}
+
 export interface ToastNotice {
   id: string;
   tone: 'success' | 'error' | 'info';
   title: string;
   detail?: string;
+  actionUrl?: string;
+  actionLabel?: string;
 }
+
+export interface AppUser {
+  id: string;
+  name: string;
+  email: string;
+  mobile: string;
+  provider: 'password' | 'google';
+  createdAt?: string;
+}
+
+export interface UploadedMediaFileMeta {
+  name: string;
+  type: string;
+  size: number;
+}
+
+export interface SavedMediaUploadEntry {
+  id: string;
+  uploadedAt: string;
+  moduleName: string;
+  targetUrl: string;
+  notes: string;
+  files: UploadedMediaFileMeta[];
+  result: MediaQAAnalysisResult;
+  savedSpecPath: string | null;
+}
+
+export interface SavedUserWorkspaceState {
+  workspaceView: WorkspaceView;
+  mentorTab: MentorTab;
+  reviewResult: QAReviewResult | null;
+  stagedSuggestions: StagedSuggestion[];
+  suggestCoverageSummary: CoverageAnalysisSummary | null;
+  storyCases: StagedStoryTestCase[];
+  storySuggestionNote: string | null;
+  devExplanation: DevTestCaseExplanation | null;
+  mediaResult: MediaQAAnalysisResult | null;
+  savedSpecPath: string | null;
+  uploadedMediaHistory: SavedMediaUploadEntry[];
+  lastSpreadsheetId: string | null;
+  lastSpreadsheetTitle: string | null;
+  lastTabTitle: string | null;
+  updatedAt: string | null;
+}
+

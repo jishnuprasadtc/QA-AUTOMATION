@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import {
   Search,
   Sparkles,
@@ -6,14 +6,21 @@ import {
   FilePlus2,
   ClipboardCheck,
   Table2,
+  Upload,
   X,
   Download,
   FileText,
   Pencil,
+  Bot,
 } from 'lucide-react';
-import type { ColumnMapping, ColumnRole } from '../types/qa';
+import type { ColumnMapping, ColumnRole, StagedStoryTestCase } from '../types/qa';
 import { COLUMN_ROLE_META, columnIndexToLetter, getCellByRole } from '../lib/columnMapping';
-import { exportRowsToCsv, exportRowsToPdf } from '../lib/exportUtils';
+import {
+  exportRowsToCsv,
+  exportRowsToPdf,
+  exportStoryCasesToCsv,
+  exportStoryCasesToPdf,
+} from '../lib/exportUtils';
 
 interface TestCaseGridProps {
   sheetTitle: string | null;
@@ -35,6 +42,11 @@ interface TestCaseGridProps {
   onEditActualResult: (rowIndex: number) => void;
   onTriggerSuggest: () => void;
   onOpenUserStory: () => void;
+  onAskAgentAboutSheet?: () => void;
+  onAskAgentAboutGeneratedCase?: (tc: StagedStoryTestCase) => void;
+  onOpenSheetsSidebar?: () => void;
+  onUploadExcelFile?: (file: File) => void;
+  generatedStoryCases?: StagedStoryTestCase[];
   isBusyAction: boolean;
 }
 
@@ -42,13 +54,23 @@ const STATUS_FILTERS = ['All', 'Pass', 'Fail', 'Blocked', 'Untested'];
 
 function getStatusTextClass(raw: string): string {
   const s = raw.trim().toLowerCase();
-  if (!s) return 'text-slate-400';
-  if (s.includes('pass') || s === 'ok' || s === 'done') return 'text-emerald-700 font-medium';
-  if (s.includes('fail') || s.includes('bug') || s.includes('error')) return 'text-red-700 font-medium';
-  if (s.includes('block') || s.includes('hold') || s.includes('warn') || s.includes('pend')) {
-    return 'text-amber-700 font-medium';
+  if (!s) return 'text-zinc-400';
+  if (s.includes('pass') || s === 'ok' || s === 'done' || s.includes('verif')) {
+    return 'text-[#10B981] font-semibold';
   }
-  return 'text-slate-600';
+  if (s.includes('fail') || s.includes('bug') || s.includes('error')) {
+    return 'text-[#EF4444] font-semibold';
+  }
+  if (
+    s.includes('block') ||
+    s.includes('hold') ||
+    s.includes('warn') ||
+    s.includes('flak') ||
+    s.includes('pend')
+  ) {
+    return 'text-[#F59E0B] font-semibold';
+  }
+  return 'text-zinc-600';
 }
 
 export function TestCaseGrid({
@@ -71,8 +93,14 @@ export function TestCaseGrid({
   onEditActualResult,
   onTriggerSuggest,
   onOpenUserStory,
+  onAskAgentAboutSheet,
+  onAskAgentAboutGeneratedCase,
+  onOpenSheetsSidebar,
+  onUploadExcelFile,
+  generatedStoryCases = [],
   isBusyAction,
 }: TestCaseGridProps) {
+  const excelUploadRef = useRef<HTMLInputElement | null>(null);
   const headers = rows[0] || [];
   const dataRows = useMemo(
     () =>
@@ -146,21 +174,185 @@ export function TestCaseGrid({
     );
   }
 
-  // Empty state: no sheet selected
+  // Empty state: no sheet selected — show generated test cases table if available, otherwise a calm non-blocking start screen
   if (!sheetTitle) {
+    if (generatedStoryCases.length > 0) {
+      return (
+        <div className="flex-1 flex flex-col bg-white min-w-0 overflow-hidden">
+          <div className="px-4 py-3 border-b border-stone-200 bg-white flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="min-w-0">
+              <h2 className="font-display text-sm font-semibold text-[#18181B] truncate">
+                Generated Test Cases ({generatedStoryCases.length})
+              </h2>
+              <p className="text-[11px] text-zinc-500">
+                Saved automatically in your workspace · Export CSV/PDF or save to Google Sheets from the Story panel
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => exportStoryCasesToCsv(generatedStoryCases, 'generated_test_cases')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-zinc-700 bg-white border border-stone-200 rounded-md hover:bg-[#FAFAF9] cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 text-zinc-500" />
+                <span>CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  exportStoryCasesToPdf(
+                    generatedStoryCases,
+                    'Generated QA Test Cases',
+                    'QA AI Mentor',
+                    'generated_test_cases'
+                  )
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-zinc-700 bg-white border border-stone-200 rounded-md hover:bg-[#FAFAF9] cursor-pointer whitespace-nowrap"
+              >
+                <FileText className="w-3.5 h-3.5 text-zinc-500" />
+                <span>PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenUserStory}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#3730A3] bg-[#EEF2FF] border border-[#3730A3]/20 rounded-md hover:bg-[#3730A3]/15 cursor-pointer whitespace-nowrap"
+              >
+                <FilePlus2 className="w-3.5 h-3.5" />
+                <span>Story Panel</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="sticky top-0 z-10 bg-[#FAFAF9] border-b border-stone-200">
+                <tr>
+                  <th className="px-3 py-2.5 border-r border-stone-200 font-display font-semibold text-zinc-700 w-24">
+                    Test ID
+                  </th>
+                  <th className="px-3 py-2.5 border-r border-stone-200 font-display font-semibold text-zinc-700 min-w-[180px]">
+                    Description
+                  </th>
+                  <th className="px-3 py-2.5 border-r border-stone-200 font-display font-semibold text-zinc-700 min-w-[200px]">
+                    Procedure
+                  </th>
+                  <th className="px-3 py-2.5 border-r border-stone-200 font-display font-semibold text-zinc-700 min-w-[150px]">
+                    Test Data
+                  </th>
+                  <th className="px-3 py-2.5 border-r border-stone-200 font-display font-semibold text-zinc-700 min-w-[180px]">
+                    Expected Result
+                  </th>
+                  <th className="px-3 py-2.5 border-r border-stone-200 font-display font-semibold text-zinc-700 w-24">
+                    Priority
+                  </th>
+                  {onAskAgentAboutGeneratedCase && (
+                    <th className="px-3 py-2.5 font-display font-semibold text-zinc-700 w-24">
+                      AI Help
+                    </th>
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-200 bg-white">
+                {generatedStoryCases.map((tc) => (
+                  <tr key={tc.localId} className="hover:bg-[#FAFAF9]">
+                    <td className="px-3 py-2.5 border-r border-stone-200 align-top font-mono text-[11px] font-medium text-[#3730A3] whitespace-nowrap">
+                      {tc.test_id || '—'}
+                    </td>
+                    <td className="px-3 py-2.5 border-r border-stone-200 align-top text-[#18181B] whitespace-pre-wrap break-words leading-relaxed">
+                      {tc.description}
+                    </td>
+                    <td className="px-3 py-2.5 border-r border-stone-200 align-top text-zinc-700 whitespace-pre-wrap break-words leading-relaxed">
+                      {tc.procedure}
+                    </td>
+                    <td className="px-3 py-2.5 border-r border-stone-200 align-top text-zinc-700 whitespace-pre-wrap break-words leading-relaxed">
+                      {tc.test_data || '—'}
+                    </td>
+                    <td className="px-3 py-2.5 border-r border-stone-200 align-top text-zinc-700 whitespace-pre-wrap break-words leading-relaxed">
+                      {tc.expected_result}
+                    </td>
+                    <td className="px-3 py-2.5 border-r border-stone-200 align-top font-medium text-zinc-700 whitespace-nowrap">
+                      {tc.priority || 'Medium'}
+                    </td>
+                    {onAskAgentAboutGeneratedCase && (
+                      <td className="px-3 py-2.5 align-top whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => onAskAgentAboutGeneratedCase(tc)}
+                          title={`Ask AI a doubt about ${tc.test_id || 'this test case'}`}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#3730A3] bg-[#EEF2FF] border border-[#3730A3]/20 rounded hover:bg-[#3730A3]/15 cursor-pointer"
+                        >
+                          <Bot className="w-3 h-3 text-[#F97316]" />
+                          <span>Ask AI</span>
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
     return (
-      <div className="flex-1 flex items-center justify-center bg-slate-50 p-8 min-w-0">
+      <div className="flex-1 flex items-center justify-center bg-[#FAFAF9] p-5 sm:p-8 min-w-0">
         <div className="max-w-md text-center space-y-4">
-          <div className="w-12 h-12 mx-auto rounded-xl bg-white border border-slate-200 flex items-center justify-center text-slate-500">
+          <div className="w-12 h-12 mx-auto rounded-xl bg-white border border-stone-200 flex items-center justify-center text-[#3730A3]">
             <Table2 className="w-5 h-5" />
           </div>
           <div className="space-y-1.5">
-            <h2 className="font-display text-lg font-semibold text-slate-900">
-              Select a Google Sheet to begin
+            <h2 className="font-display text-lg font-semibold text-[#18181B]">
+              Ready to generate or review test cases
             </h2>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              Pick one of your recent spreadsheets from the left sidebar or paste any Google Sheets link to inspect test cases, run Senior QA reviews, or generate test cases from a user story.
+            <p className="text-sm text-zinc-600 leading-relaxed">
+              Generate executable test cases from a user story, PDF, or Excel file in the right panel, or upload an Excel/CSV test sheet directly into this grid.
             </p>
+          </div>
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={onOpenUserStory}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 sm:py-2 min-h-[42px] sm:min-h-0 text-xs font-semibold text-white bg-[#3730A3] rounded-lg hover:bg-[#312E81] transition-colors cursor-pointer"
+            >
+              <FilePlus2 className="w-3.5 h-3.5" />
+              <span>Story / PDF / Excel</span>
+            </button>
+            {onUploadExcelFile && (
+              <>
+                <input
+                  ref={excelUploadRef}
+                  type="file"
+                  accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      onUploadExcelFile(file);
+                    }
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => excelUploadRef.current?.click()}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 sm:py-2 min-h-[42px] sm:min-h-0 text-xs font-semibold text-[#3730A3] bg-[#EEF2FF] border border-[#3730A3]/20 rounded-lg hover:bg-[#3730A3]/15 transition-colors cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Upload Excel / CSV</span>
+                </button>
+              </>
+            )}
+            {onOpenSheetsSidebar && (
+              <button
+                type="button"
+                onClick={onOpenSheetsSidebar}
+                className="lg:hidden w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] text-xs font-semibold text-zinc-700 bg-white border border-stone-200 rounded-lg hover:bg-stone-50 transition-colors cursor-pointer"
+              >
+                <Table2 className="w-3.5 h-3.5" />
+                <span>Browse Sheets</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -180,15 +372,15 @@ export function TestCaseGrid({
   return (
     <div className="flex-1 flex flex-col bg-white min-w-0 overflow-hidden">
       {/* Action & Filter Toolbar */}
-      <div className="px-4 py-3 border-b border-slate-200 bg-white space-y-2.5 shrink-0">
+      <div className="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-stone-200 bg-white space-y-2.5 shrink-0">
         {/* Primary QA Mentor Actions Row */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 sm:gap-3">
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5 sm:pb-0 sm:flex-wrap">
             <button
               type="button"
               onClick={onTriggerReview}
               disabled={selectedRows.size === 0 || isBusyAction}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#3730A3] rounded-md hover:bg-[#312E81] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
             >
               <ClipboardCheck className="w-3.5 h-3.5" />
               <span>
@@ -205,9 +397,9 @@ export function TestCaseGrid({
                   ? `Generate Test Data for cell ${activeRowTargetA1}`
                   : 'Click a test case row first'
               }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#18181B] bg-white border border-stone-200 rounded-md hover:bg-[#FAFAF9] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
             >
-              <Database className="w-3.5 h-3.5 text-emerald-700" />
+              <Database className="w-3.5 h-3.5 text-[#3730A3]" />
               <span>
                 Fill Test Data{activeRowTargetA1 ? ` (${activeRowTargetA1})` : ''}
               </span>
@@ -226,9 +418,9 @@ export function TestCaseGrid({
                   ? `Enter or correct Actual Result in cell ${activeRowActualA1}`
                   : 'Click a test case row first'
               }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#18181B] bg-white border border-stone-200 rounded-md hover:bg-[#FAFAF9] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
             >
-              <Pencil className="w-3.5 h-3.5 text-slate-600" />
+              <Pencil className="w-3.5 h-3.5 text-zinc-500" />
               <span>
                 Actual Result{activeRowActualA1 ? ` (${activeRowActualA1})` : ''}
               </span>
@@ -238,9 +430,9 @@ export function TestCaseGrid({
               type="button"
               onClick={onTriggerSuggest}
               disabled={rows.length === 0 || isBusyAction}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#18181B] bg-white border border-stone-200 rounded-md hover:bg-[#FAFAF9] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
             >
-              <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+              <Sparkles className="w-3.5 h-3.5 text-[#F97316]" />
               <span>Suggest Missing</span>
             </button>
 
@@ -248,11 +440,36 @@ export function TestCaseGrid({
               type="button"
               onClick={onOpenUserStory}
               disabled={isBusyAction}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100/80 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#3730A3] bg-[#EEF2FF] border border-[#3730A3]/20 rounded-md hover:bg-[#3730A3]/15 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
             >
               <FilePlus2 className="w-3.5 h-3.5" />
               <span>From User Story</span>
             </button>
+
+            {onAskAgentAboutSheet && (
+              <button
+                type="button"
+                onClick={onAskAgentAboutSheet}
+                disabled={rows.length === 0 || isBusyAction}
+                title={
+                  selectedRows.size > 0
+                    ? `Ask AI a doubt about your ${selectedRows.size} selected sheet row(s)`
+                    : activeRowIndex !== null
+                    ? `Ask AI a doubt about Row ${activeRowIndex} in your sheet`
+                    : 'Ask AI a doubt about your imported sheet'
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#18181B] bg-white border border-[#F97316]/40 rounded-md hover:border-[#F97316] hover:text-[#3730A3] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+              >
+                <Bot className="w-3.5 h-3.5 text-[#F97316]" />
+                <span>
+                  {selectedRows.size > 0
+                    ? `Ask AI (${selectedRows.size} row${selectedRows.size === 1 ? '' : 's'})`
+                    : activeRowIndex !== null
+                    ? `Ask AI (Row ${activeRowIndex})`
+                    : 'Ask AI Doubt'}
+                </span>
+              </button>
+            )}
           </div>
 
           {/* Unboxed metadata counter + Export CSV/PDF */}
@@ -361,7 +578,7 @@ export function TestCaseGrid({
           </div>
 
           <div
-            className="flex items-center gap-0.5 p-0.5 bg-slate-100 rounded-md"
+            className="flex items-center gap-0.5 p-0.5 bg-slate-100 rounded-md overflow-x-auto max-w-full"
             role="group"
             aria-label="Filter by status"
           >
@@ -372,7 +589,7 @@ export function TestCaseGrid({
                   key={status}
                   type="button"
                   onClick={() => onStatusFilterChange(status)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`px-2.5 py-1.5 sm:py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     active
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -443,7 +660,7 @@ export function TestCaseGrid({
                     <th
                       key={colIdx}
                       className={`px-3 py-2.5 border-r border-slate-200 font-medium text-slate-700 align-bottom ${
-                        isWideCol ? 'min-w-[210px]' : 'min-w-[110px]'
+                        isWideCol ? 'min-w-[165px] sm:min-w-[210px]' : 'min-w-[100px] sm:min-w-[110px]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -455,7 +672,7 @@ export function TestCaseGrid({
                         </span>
                       </div>
                       {mappedRole && (
-                        <div className="text-[10px] text-emerald-700 font-normal mt-0.5 truncate">
+                        <div className="text-[10px] text-[#3730A3] font-normal mt-0.5 truncate">
                           Mapped: {mappedRole}
                         </div>
                       )}
@@ -464,12 +681,12 @@ export function TestCaseGrid({
                 })}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200 bg-white">
+            <tbody className="divide-y divide-stone-200 bg-white">
               {visibleRows.length === 0 ? (
                 <tr>
                   <td
                     colSpan={colCount + 2}
-                    className="px-6 py-12 text-center text-xs text-slate-500"
+                    className="px-6 py-12 text-center text-xs text-zinc-500"
                   >
                     No test case rows match the current search or status filter.
                   </td>
@@ -486,10 +703,10 @@ export function TestCaseGrid({
                       onClick={() => onSetActiveRow(rowIndex)}
                       className={`group transition-colors cursor-pointer ${
                         isActive
-                          ? 'bg-slate-100/90'
+                          ? 'bg-[#EEF2FF]/80'
                           : isChecked
-                          ? 'bg-emerald-50/40'
-                          : 'hover:bg-slate-50'
+                          ? 'bg-[#EEF2FF]/45'
+                          : 'hover:bg-[#FAFAF9]'
                       }`}
                     >
                       <td

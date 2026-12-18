@@ -21,6 +21,33 @@ function quoteSheetTitle(title: string): string {
   return `'${escaped}'`;
 }
 
+/**
+ * Google Sheets tab names cannot contain : / \ ? * [ ] and must be <= 100 chars.
+ */
+export function sanitizeTabTitle(title: string, fallback = 'Test_Cases'): string {
+  const cleaned = title
+    .replace(/[:\\/?*[\]]+/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 100)
+    .trim();
+  return cleaned || fallback;
+}
+
+/**
+ * Find the 1-based index of the last row containing at least one non-empty cell.
+ * Returns 0 if the tab has no non-empty cells.
+ */
+function getLastNonEmptyRow(rows: string[][]): number {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (Array.isArray(row) && row.some((cell) => String(cell ?? '').trim().length > 0)) {
+      return i + 1;
+    }
+  }
+  return 0;
+}
+
 export function parseSpreadsheetId(input: string): string | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
@@ -68,16 +95,101 @@ async function googleFetch<T>(
     } catch {
       // ignore JSON parse failure
     }
-    if (res.status === 403 && errorMessage.toLowerCase().includes('insufficient')) {
+    const lower = errorMessage.toLowerCase();
+    if (
+      res.status === 403 &&
+      (lower.includes('insufficient') || lower.includes('scope') || lower.includes('authentication'))
+    ) {
       throw new WorkspaceAuthError(
-        'Missing Google Sheets permission. Please sign in again and grant spreadsheet access.',
+        'Missing Google Sheets permission. Reconnect Google and grant spreadsheet edit access.',
         403
+      );
+    }
+    if (res.status === 403 && lower.includes('permission')) {
+      throw new Error(
+        'You do not have edit permission on this Google Sheet. Switch destination to "New Google Sheet" to save your test cases, or request Editor access from the sheet owner.'
       );
     }
     throw new Error(errorMessage);
   }
 
   return res.json() as Promise<T>;
+}
+
+/**
+ * Expand a tab's row/column grid dimensions before writing so Google Sheets never
+ * rejects a save with HTTP 400 "Range exceeds grid limits".
+ */
+async function ensureGridCapacity(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetId: number,
+  currentRows: number,
+  currentCols: number,
+  neededRows: number,
+  neededCols: number
+): Promise<void> {
+  const requests: Array<Record<string, unknown>> = [];
+
+  if (neededRows > currentRows) {
+    requests.push({
+      appendDimension: {
+        sheetId,
+        dimension: 'ROWS',
+        length: neededRows - currentRows + 20,
+      },
+    });
+  }
+
+  if (neededCols > currentCols) {
+    requests.push({
+      appendDimension: {
+        sheetId,
+        dimension: 'COLUMNS',
+        length: neededCols - currentCols + 2,
+      },
+    });
+  }
+
+  if (requests.length === 0) return;
+
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({ requests }),
+    }
+  );
+}
+
+/**
+ * Apply cosmetic formatting (green fill, text wrap, auto-resize) safely after values
+ * have already been saved. Never masks a successful data write as a failure.
+ */
+async function tryApplySheetFormatting(
+  accessToken: string,
+  spreadsheetId: string,
+  requests: Array<Record<string, unknown>>
+): Promise<boolean> {
+  if (requests.length === 0) return true;
+  try {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({ requests }),
+      }
+    );
+    return true;
+  } catch (err) {
+    if (err instanceof WorkspaceAuthError) {
+      throw err;
+    }
+    console.warn('[Google Sheets] Saved values successfully, but skipped formatting:', err);
+    return false;
+  }
 }
 
 /**
@@ -91,7 +203,10 @@ export async function listRecentSpreadsheets(
     "mimeType='application/vnd.google-apps.spreadsheet'",
     'trashed=false',
   ];
-  const cleanedSearch = searchTerm.trim().replace(/'/g, "\\'");
+  const cleanedSearch = searchTerm
+    .trim()
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'");
   if (cleanedSearch) {
     clauses.push(`name contains '${cleanedSearch}'`);
   }
@@ -154,14 +269,14 @@ export async function fetchSpreadsheetMeta(
 }
 
 /**
- * Read values from a specific tab
+ * Read all populated values from a specific tab (no arbitrary 500-row / Z-col cap)
  */
 export async function fetchSheetValues(
   accessToken: string,
   spreadsheetId: string,
   sheetTitle: string
 ): Promise<string[][]> {
-  const range = `${quoteSheetTitle(sheetTitle)}!A1:Z500`;
+  const range = quoteSheetTitle(sheetTitle);
   const data = await googleFetch<{ values?: string[][] }>(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?majorDimension=ROWS`,
     accessToken
@@ -181,15 +296,35 @@ const AI_GREEN_BG = { red: 198 / 255, green: 239 / 255, blue: 206 / 255 };
 async function ensureTabExists(
   accessToken: string,
   spreadsheetId: string,
-  tabTitle: string,
-  headers: string[]
-): Promise<{ sheetId: number; created: boolean; nextRowIndex: number }> {
+  rawTabTitle: string,
+  headers: string[],
+  minRowsNeeded = 100
+): Promise<{
+  sheetId: number;
+  tabTitle: string;
+  spreadsheetUrl: string;
+  created: boolean;
+  nextRowIndex: number;
+  rowCount: number;
+  columnCount: number;
+}> {
+  const tabTitle = sanitizeTabTitle(rawTabTitle, 'Test_Cases');
   const meta = await fetchSpreadsheetMeta(accessToken, spreadsheetId);
   const existing = meta.sheets.find((s) => s.title === tabTitle);
 
   if (!existing) {
+    const initialRows = Math.max(1000, minRowsNeeded + 50);
+    const initialCols = Math.max(26, headers.length);
     const addRes = await googleFetch<{
-      replies?: Array<{ addSheet?: { properties?: { sheetId: number } } }>;
+      replies?: Array<{
+        addSheet?: {
+          properties?: {
+            sheetId: number;
+            title?: string;
+            gridProperties?: { rowCount?: number; columnCount?: number };
+          };
+        };
+      }>;
     }>(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
       accessToken,
@@ -201,7 +336,11 @@ async function ensureTabExists(
               addSheet: {
                 properties: {
                   title: tabTitle,
-                  gridProperties: { frozenRowCount: 1 },
+                  gridProperties: {
+                    frozenRowCount: 1,
+                    rowCount: initialRows,
+                    columnCount: initialCols,
+                  },
                 },
               },
             },
@@ -210,14 +349,82 @@ async function ensureTabExists(
       }
     );
 
-    const newSheetId = addRes.replies?.[0]?.addSheet?.properties?.sheetId;
+    const addedProps = addRes.replies?.[0]?.addSheet?.properties;
+    const newSheetId = addedProps?.sheetId;
     if (typeof newSheetId !== 'number') {
       throw new Error(`Failed to create tab "${tabTitle}".`);
+    }
+    const resolvedTitle = addedProps?.title || tabTitle;
+
+    const endCol = columnIndexToLetter(headers.length - 1);
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${quoteSheetTitle(resolvedTitle)}!A1:${endCol}1`)}?valueInputOption=RAW`,
+      accessToken,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ values: [headers] }),
+      }
+    );
+
+    await tryApplySheetFormatting(accessToken, spreadsheetId, [
+      {
+        repeatCell: {
+          range: {
+            sheetId: newSheetId,
+            startRowIndex: 0,
+            endRowIndex: 1,
+            startColumnIndex: 0,
+            endColumnIndex: headers.length,
+          },
+          cell: {
+            userEnteredFormat: {
+              backgroundColor: HEADER_AMBER_BG,
+              textFormat: { bold: true },
+              verticalAlignment: 'MIDDLE',
+            },
+          },
+          fields: 'userEnteredFormat(backgroundColor,textFormat.bold,verticalAlignment)',
+        },
+      },
+    ]);
+
+    return {
+      sheetId: newSheetId,
+      tabTitle: resolvedTitle,
+      spreadsheetUrl: meta.spreadsheetUrl,
+      created: true,
+      nextRowIndex: 2,
+      rowCount: addedProps?.gridProperties?.rowCount ?? initialRows,
+      columnCount: addedProps?.gridProperties?.columnCount ?? initialCols,
+    };
+  }
+
+  const existingValues = await fetchSheetValues(accessToken, spreadsheetId, existing.title);
+  const lastNonEmptyRow = getLastNonEmptyRow(existingValues);
+  const nextRowIndex = Math.max(lastNonEmptyRow + 1, 2);
+
+  let rowCount = existing.rowCount;
+  let columnCount = existing.columnCount;
+
+  // If the tab exists but is completely empty, write header row
+  if (lastNonEmptyRow === 0) {
+    if (rowCount < 2 || columnCount < headers.length) {
+      await ensureGridCapacity(
+        accessToken,
+        spreadsheetId,
+        existing.sheetId,
+        rowCount,
+        columnCount,
+        Math.max(2, minRowsNeeded),
+        headers.length
+      );
+      rowCount = Math.max(rowCount, minRowsNeeded + 20);
+      columnCount = Math.max(columnCount, headers.length + 2);
     }
 
     const endCol = columnIndexToLetter(headers.length - 1);
     await googleFetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${quoteSheetTitle(tabTitle)}!A1:${endCol}1`)}?valueInputOption=RAW`,
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${quoteSheetTitle(existing.title)}!A1:${endCol}1`)}?valueInputOption=RAW`,
       accessToken,
       {
         method: 'PUT',
@@ -225,57 +432,38 @@ async function ensureTabExists(
       }
     );
 
-    await googleFetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
-      accessToken,
+    await tryApplySheetFormatting(accessToken, spreadsheetId, [
       {
-        method: 'POST',
-        body: JSON.stringify({
-          requests: [
-            {
-              repeatCell: {
-                range: {
-                  sheetId: newSheetId,
-                  startRowIndex: 0,
-                  endRowIndex: 1,
-                  startColumnIndex: 0,
-                  endColumnIndex: headers.length,
-                },
-                cell: {
-                  userEnteredFormat: {
-                    backgroundColor: HEADER_AMBER_BG,
-                    textFormat: { bold: true },
-                    verticalAlignment: 'MIDDLE',
-                  },
-                },
-                fields: 'userEnteredFormat(backgroundColor,textFormat.bold,verticalAlignment)',
-              },
+        repeatCell: {
+          range: {
+            sheetId: existing.sheetId,
+            startRowIndex: 0,
+            endRowIndex: 1,
+            startColumnIndex: 0,
+            endColumnIndex: headers.length,
+          },
+          cell: {
+            userEnteredFormat: {
+              backgroundColor: HEADER_AMBER_BG,
+              textFormat: { bold: true },
+              verticalAlignment: 'MIDDLE',
             },
-          ],
-        }),
-      }
-    );
-
-    return { sheetId: newSheetId, created: true, nextRowIndex: 2 };
+          },
+          fields: 'userEnteredFormat(backgroundColor,textFormat.bold,verticalAlignment)',
+        },
+      },
+    ]);
   }
 
-  const existingValues = await fetchSheetValues(accessToken, spreadsheetId, tabTitle);
-  const nextRowIndex = Math.max(existingValues.length + 1, 2);
-
-  // If the tab exists but is completely empty, write header row
-  if (existingValues.length === 0) {
-    const endCol = columnIndexToLetter(headers.length - 1);
-    await googleFetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${quoteSheetTitle(tabTitle)}!A1:${endCol}1`)}?valueInputOption=RAW`,
-      accessToken,
-      {
-        method: 'PUT',
-        body: JSON.stringify({ values: [headers] }),
-      }
-    );
-  }
-
-  return { sheetId: existing.sheetId, created: false, nextRowIndex };
+  return {
+    sheetId: existing.sheetId,
+    tabTitle: existing.title,
+    spreadsheetUrl: meta.spreadsheetUrl,
+    created: false,
+    nextRowIndex,
+    rowCount,
+    columnCount,
+  };
 }
 
 /**
@@ -285,7 +473,18 @@ export async function writeSuggestionsToSheet(
   accessToken: string,
   spreadsheetId: string,
   suggestions: StagedSuggestion[]
-): Promise<{ tabTitle: string; startRow: number; rowsWritten: number; createdTab: boolean }> {
+): Promise<{
+  tabTitle: string;
+  startRow: number;
+  rowsWritten: number;
+  createdTab: boolean;
+  formattingApplied: boolean;
+  spreadsheetUrl: string;
+}> {
+  if (suggestions.length === 0) {
+    throw new Error('Select at least one missing scenario before saving.');
+  }
+
   const tabTitle = 'AI_Suggestions';
   const headers = [
     'SUGGESTED ID',
@@ -297,11 +496,20 @@ export async function writeSuggestionsToSheet(
     'WHY THIS MATTERS (QA MENTOR TIP)',
   ];
 
-  const { sheetId, created, nextRowIndex } = await ensureTabExists(
+  const {
+    sheetId,
+    tabTitle: resolvedTitle,
+    spreadsheetUrl,
+    created,
+    nextRowIndex,
+    rowCount,
+    columnCount,
+  } = await ensureTabExists(
     accessToken,
     spreadsheetId,
     tabTitle,
-    headers
+    headers,
+    suggestions.length + 2
   );
 
   const valuesToWrite = suggestions.map((item, idx) => {
@@ -318,7 +526,17 @@ export async function writeSuggestionsToSheet(
   });
 
   const endRow = nextRowIndex + valuesToWrite.length - 1;
-  const range = `${quoteSheetTitle(tabTitle)}!A${nextRowIndex}:G${endRow}`;
+  await ensureGridCapacity(
+    accessToken,
+    spreadsheetId,
+    sheetId,
+    rowCount,
+    columnCount,
+    endRow,
+    headers.length
+  );
+
+  const range = `${quoteSheetTitle(resolvedTitle)}!A${nextRowIndex}:G${endRow}`;
 
   await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=RAW`,
@@ -330,52 +548,45 @@ export async function writeSuggestionsToSheet(
   );
 
   // Highlight green #C6EFCE, wrap text, vertical middle align, and auto-resize columns 1-7
-  await googleFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
-    accessToken,
+  const formattingApplied = await tryApplySheetFormatting(accessToken, spreadsheetId, [
     {
-      method: 'POST',
-      body: JSON.stringify({
-        requests: [
-          {
-            repeatCell: {
-              range: {
-                sheetId,
-                startRowIndex: nextRowIndex - 1,
-                endRowIndex: endRow,
-                startColumnIndex: 0,
-                endColumnIndex: 7,
-              },
-              cell: {
-                userEnteredFormat: {
-                  backgroundColor: AI_GREEN_BG,
-                  wrapStrategy: 'WRAP',
-                  verticalAlignment: 'MIDDLE',
-                },
-              },
-              fields: 'userEnteredFormat(backgroundColor,wrapStrategy,verticalAlignment)',
-            },
+      repeatCell: {
+        range: {
+          sheetId,
+          startRowIndex: nextRowIndex - 1,
+          endRowIndex: endRow,
+          startColumnIndex: 0,
+          endColumnIndex: headers.length,
+        },
+        cell: {
+          userEnteredFormat: {
+            backgroundColor: AI_GREEN_BG,
+            wrapStrategy: 'WRAP',
+            verticalAlignment: 'MIDDLE',
           },
-          {
-            autoResizeDimensions: {
-              dimensions: {
-                sheetId,
-                dimension: 'COLUMNS',
-                startIndex: 0,
-                endIndex: 7,
-              },
-            },
-          },
-        ],
-      }),
-    }
-  );
+        },
+        fields: 'userEnteredFormat(backgroundColor,wrapStrategy,verticalAlignment)',
+      },
+    },
+    {
+      autoResizeDimensions: {
+        dimensions: {
+          sheetId,
+          dimension: 'COLUMNS',
+          startIndex: 0,
+          endIndex: headers.length,
+        },
+      },
+    },
+  ]);
 
   return {
-    tabTitle,
+    tabTitle: resolvedTitle,
     startRow: nextRowIndex,
     rowsWritten: valuesToWrite.length,
     createdTab: created,
+    formattingApplied,
+    spreadsheetUrl,
   };
 }
 
@@ -390,10 +601,29 @@ export async function writeTestDataCell(
   rowIndex: number, // 1-based
   colIndex: number, // 0-based
   testDataValue: string
-): Promise<{ a1Notation: string }> {
+): Promise<{ a1Notation: string; formattingApplied: boolean }> {
+  const meta = await fetchSpreadsheetMeta(accessToken, spreadsheetId);
+  const tabMeta =
+    meta.sheets.find((s) => s.sheetId === sheetId) ||
+    meta.sheets.find((s) => s.title === sheetTitle);
+  const resolvedSheetId = tabMeta?.sheetId ?? sheetId;
+  const resolvedTitle = tabMeta?.title ?? sheetTitle;
+
+  if (tabMeta) {
+    await ensureGridCapacity(
+      accessToken,
+      spreadsheetId,
+      resolvedSheetId,
+      tabMeta.rowCount,
+      tabMeta.columnCount,
+      rowIndex,
+      colIndex + 1
+    );
+  }
+
   const colLetter = columnIndexToLetter(colIndex);
   const a1Notation = `${colLetter}${rowIndex}`;
-  const fullRange = `${quoteSheetTitle(sheetTitle)}!${a1Notation}`;
+  const fullRange = `${quoteSheetTitle(resolvedTitle)}!${a1Notation}`;
 
   await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(fullRange)}?valueInputOption=RAW`,
@@ -404,37 +634,28 @@ export async function writeTestDataCell(
     }
   );
 
-  await googleFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
-    accessToken,
+  const formattingApplied = await tryApplySheetFormatting(accessToken, spreadsheetId, [
     {
-      method: 'POST',
-      body: JSON.stringify({
-        requests: [
-          {
-            repeatCell: {
-              range: {
-                sheetId,
-                startRowIndex: rowIndex - 1,
-                endRowIndex: rowIndex,
-                startColumnIndex: colIndex,
-                endColumnIndex: colIndex + 1,
-              },
-              cell: {
-                userEnteredFormat: {
-                  backgroundColor: AI_GREEN_BG,
-                  wrapStrategy: 'WRAP',
-                },
-              },
-              fields: 'userEnteredFormat(backgroundColor,wrapStrategy)',
-            },
+      repeatCell: {
+        range: {
+          sheetId: resolvedSheetId,
+          startRowIndex: rowIndex - 1,
+          endRowIndex: rowIndex,
+          startColumnIndex: colIndex,
+          endColumnIndex: colIndex + 1,
+        },
+        cell: {
+          userEnteredFormat: {
+            backgroundColor: AI_GREEN_BG,
+            wrapStrategy: 'WRAP',
           },
-        ],
-      }),
-    }
-  );
+        },
+        fields: 'userEnteredFormat(backgroundColor,wrapStrategy)',
+      },
+    },
+  ]);
 
-  return { a1Notation };
+  return { a1Notation, formattingApplied };
 }
 
 /**
@@ -449,9 +670,33 @@ export async function writeActualResultCell(
   actualColIndex: number,
   actualResultValue: string,
   statusUpdate?: { colIndex: number; value: string } | null
-): Promise<{ actualA1: string; statusA1: string | null }> {
+): Promise<{ actualA1: string; statusA1: string | null; formattingApplied: boolean }> {
+  const meta = await fetchSpreadsheetMeta(accessToken, spreadsheetId);
+  const tabMeta =
+    meta.sheets.find((s) => s.sheetId === sheetId) ||
+    meta.sheets.find((s) => s.title === sheetTitle);
+  const resolvedSheetId = tabMeta?.sheetId ?? sheetId;
+  const resolvedTitle = tabMeta?.title ?? sheetTitle;
+
+  const neededCols = Math.max(
+    actualColIndex + 1,
+    statusUpdate && statusUpdate.colIndex >= 0 ? statusUpdate.colIndex + 1 : 0
+  );
+
+  if (tabMeta) {
+    await ensureGridCapacity(
+      accessToken,
+      spreadsheetId,
+      resolvedSheetId,
+      tabMeta.rowCount,
+      tabMeta.columnCount,
+      rowIndex,
+      neededCols
+    );
+  }
+
   const actualA1 = `${columnIndexToLetter(actualColIndex)}${rowIndex}`;
-  const fullActualRange = `${quoteSheetTitle(sheetTitle)}!${actualA1}`;
+  const fullActualRange = `${quoteSheetTitle(resolvedTitle)}!${actualA1}`;
 
   await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(fullActualRange)}?valueInputOption=RAW`,
@@ -466,7 +711,7 @@ export async function writeActualResultCell(
     {
       repeatCell: {
         range: {
-          sheetId,
+          sheetId: resolvedSheetId,
           startRowIndex: rowIndex - 1,
           endRowIndex: rowIndex,
           startColumnIndex: actualColIndex,
@@ -486,7 +731,7 @@ export async function writeActualResultCell(
   let statusA1: string | null = null;
   if (statusUpdate && statusUpdate.colIndex >= 0) {
     statusA1 = `${columnIndexToLetter(statusUpdate.colIndex)}${rowIndex}`;
-    const fullStatusRange = `${quoteSheetTitle(sheetTitle)}!${statusA1}`;
+    const fullStatusRange = `${quoteSheetTitle(resolvedTitle)}!${statusA1}`;
     await googleFetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(fullStatusRange)}?valueInputOption=RAW`,
       accessToken,
@@ -498,7 +743,7 @@ export async function writeActualResultCell(
     formatRequests.push({
       repeatCell: {
         range: {
-          sheetId,
+          sheetId: resolvedSheetId,
           startRowIndex: rowIndex - 1,
           endRowIndex: rowIndex,
           startColumnIndex: statusUpdate.colIndex,
@@ -514,21 +759,18 @@ export async function writeActualResultCell(
     });
   }
 
-  await googleFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+  const formattingApplied = await tryApplySheetFormatting(
     accessToken,
-    {
-      method: 'POST',
-      body: JSON.stringify({ requests: formatRequests }),
-    }
+    spreadsheetId,
+    formatRequests
   );
 
-  return { actualA1, statusA1 };
+  return { actualA1, statusA1, formattingApplied };
 }
 
 /**
- * Write User Story or Dev Handoff generated test cases either to the Active Tab (using column mapping)
- * or to a dedicated new/existing tab with frozen amber header + green AI row highlight.
+ * Write User Story, Dev Handoff, or Media QA generated test cases either to the Active Tab
+ * (using live row count, auto-grid expansion, and column mapping) or to a dedicated new/existing tab.
  */
 export async function writeUserStoryTestCasesToSheet(
   accessToken: string,
@@ -547,9 +789,20 @@ export async function writeUserStoryTestCasesToSheet(
         mode: 'new_tab';
         tabTitle: string;
       }
-): Promise<{ tabTitle: string; startRow: number; rowsWritten: number; createdTab: boolean }> {
+): Promise<{
+  tabTitle: string;
+  startRow: number;
+  rowsWritten: number;
+  createdTab: boolean;
+  formattingApplied: boolean;
+  spreadsheetUrl: string;
+}> {
+  if (testCases.length === 0) {
+    throw new Error('Select at least one test case before saving to Google Sheets.');
+  }
+
   if (options.mode === 'new_tab') {
-    const cleanTabTitle = options.tabTitle.trim() || 'User_Story_Test_Cases';
+    const cleanTabTitle = sanitizeTabTitle(options.tabTitle, 'User_Story_Test_Cases');
     const headers = [
       'TEST ID',
       'SECTION',
@@ -563,11 +816,20 @@ export async function writeUserStoryTestCasesToSheet(
       'QA MENTOR NOTE',
     ];
 
-    const { sheetId, created, nextRowIndex } = await ensureTabExists(
+    const {
+      sheetId,
+      tabTitle: resolvedTitle,
+      spreadsheetUrl,
+      created,
+      nextRowIndex,
+      rowCount,
+      columnCount,
+    } = await ensureTabExists(
       accessToken,
       spreadsheetId,
       cleanTabTitle,
-      headers
+      headers,
+      testCases.length + 2
     );
 
     const rows = testCases.map((tc) => [
@@ -584,7 +846,17 @@ export async function writeUserStoryTestCasesToSheet(
     ]);
 
     const endRow = nextRowIndex + rows.length - 1;
-    const range = `${quoteSheetTitle(cleanTabTitle)}!A${nextRowIndex}:J${endRow}`;
+    await ensureGridCapacity(
+      accessToken,
+      spreadsheetId,
+      sheetId,
+      rowCount,
+      columnCount,
+      endRow,
+      headers.length
+    );
+
+    const range = `${quoteSheetTitle(resolvedTitle)}!A${nextRowIndex}:J${endRow}`;
 
     await googleFetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=RAW`,
@@ -595,96 +867,190 @@ export async function writeUserStoryTestCasesToSheet(
       }
     );
 
-    await googleFetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
-      accessToken,
+    const formattingApplied = await tryApplySheetFormatting(accessToken, spreadsheetId, [
       {
-        method: 'POST',
-        body: JSON.stringify({
-          requests: [
-            {
-              repeatCell: {
-                range: {
-                  sheetId,
-                  startRowIndex: nextRowIndex - 1,
-                  endRowIndex: endRow,
-                  startColumnIndex: 0,
-                  endColumnIndex: 10,
-                },
-                cell: {
-                  userEnteredFormat: {
-                    backgroundColor: AI_GREEN_BG,
-                    wrapStrategy: 'WRAP',
-                    verticalAlignment: 'MIDDLE',
-                  },
-                },
-                fields: 'userEnteredFormat(backgroundColor,wrapStrategy,verticalAlignment)',
-              },
+        repeatCell: {
+          range: {
+            sheetId,
+            startRowIndex: nextRowIndex - 1,
+            endRowIndex: endRow,
+            startColumnIndex: 0,
+            endColumnIndex: headers.length,
+          },
+          cell: {
+            userEnteredFormat: {
+              backgroundColor: AI_GREEN_BG,
+              wrapStrategy: 'WRAP',
+              verticalAlignment: 'MIDDLE',
             },
-            {
-              autoResizeDimensions: {
-                dimensions: {
-                  sheetId,
-                  dimension: 'COLUMNS',
-                  startIndex: 0,
-                  endIndex: 10,
-                },
-              },
-            },
-          ],
-        }),
-      }
-    );
+          },
+          fields: 'userEnteredFormat(backgroundColor,wrapStrategy,verticalAlignment)',
+        },
+      },
+      {
+        autoResizeDimensions: {
+          dimensions: {
+            sheetId,
+            dimension: 'COLUMNS',
+            startIndex: 0,
+            endIndex: headers.length,
+          },
+        },
+      },
+    ]);
 
     return {
-      tabTitle: cleanTabTitle,
+      tabTitle: resolvedTitle,
       startRow: nextRowIndex,
       rowsWritten: rows.length,
       createdTab: created,
+      formattingApplied,
+      spreadsheetUrl,
     };
   }
 
-  // Append directly to the Active Tab respecting the active ColumnMapping
-  const { sheetId, sheetTitle, existingRowCount, totalColumns, mapping } = options;
+  // Append directly to the Active Tab using LIVE spreadsheet metadata & values so we never
+  // overwrite existing rows or hit grid dimension limits.
+  const { sheetId, sheetTitle, totalColumns, mapping } = options;
+  const meta = await fetchSpreadsheetMeta(accessToken, spreadsheetId);
+  const liveTab =
+    meta.sheets.find((s) => s.sheetId === sheetId) ||
+    meta.sheets.find((s) => s.title === sheetTitle);
+
+  if (!liveTab) {
+    throw new Error(
+      `Tab "${sheetTitle}" no longer exists in this spreadsheet. Refresh the sheet or choose "Custom Tab" / "New Google Sheet".`
+    );
+  }
+
+  const liveValues = await fetchSheetValues(accessToken, spreadsheetId, liveTab.title);
+  const liveLastRow = getLastNonEmptyRow(liveValues);
+
+  // Guard against an all-null mapping so we never write blank rows
+  const hasAnyMappedCol = [
+    mapping.testId,
+    mapping.description,
+    mapping.procedure,
+    mapping.testData,
+    mapping.expectedResult,
+    mapping.actualResult,
+    mapping.status,
+    mapping.remark,
+  ].some((v) => v !== null);
+
+  const effectiveMapping: ColumnMapping = hasAnyMappedCol
+    ? mapping
+    : {
+        testId: 0,
+        description: 1,
+        procedure: 2,
+        testData: 3,
+        expectedResult: 4,
+        actualResult: 5,
+        status: 6,
+        newActual: null,
+        newStatus: null,
+        remark: 7,
+      };
+
   const maxMappedIdx = Math.max(
+    (liveValues[0] || []).length - 1,
     totalColumns - 1,
     ...[
-      mapping.testId,
-      mapping.description,
-      mapping.procedure,
-      mapping.testData,
-      mapping.expectedResult,
-      mapping.actualResult,
-      mapping.status,
-      mapping.remark,
+      effectiveMapping.testId,
+      effectiveMapping.description,
+      effectiveMapping.procedure,
+      effectiveMapping.testData,
+      effectiveMapping.expectedResult,
+      effectiveMapping.actualResult,
+      effectiveMapping.status,
+      effectiveMapping.remark,
     ].filter((v): v is number => v !== null),
     5
   );
   const colCount = maxMappedIdx + 1;
-  const startRow = Math.max(existingRowCount + 1, 2);
+  const startRow = Math.max(liveLastRow + 1, 2);
 
   const mappedRows = testCases.map((tc) => {
     const row = Array<string>(colCount).fill('');
-    if (mapping.testId !== null) row[mapping.testId] = tc.test_id;
-    if (mapping.description !== null) {
-      row[mapping.description] = tc.section
-        ? `[${tc.section}] ${tc.description}`
-        : tc.description;
+    if (effectiveMapping.testId !== null) row[effectiveMapping.testId] = tc.test_id || '';
+    if (effectiveMapping.description !== null) {
+      row[effectiveMapping.description] = tc.section
+        ? `[${tc.section}] ${tc.description || ''}`
+        : tc.description || '';
     }
-    if (mapping.procedure !== null) row[mapping.procedure] = tc.procedure;
-    if (mapping.testData !== null) row[mapping.testData] = tc.test_data;
-    if (mapping.expectedResult !== null) row[mapping.expectedResult] = tc.expected_result;
-    if (mapping.actualResult !== null) row[mapping.actualResult] = tc.actual_result || '';
-    if (mapping.status !== null) row[mapping.status] = 'Untested';
-    if (mapping.remark !== null) {
-      row[mapping.remark] = `${tc.category} · ${tc.priority} Priority${tc.qa_mentor_tip ? ` — ${tc.qa_mentor_tip}` : ''}`;
+    if (effectiveMapping.procedure !== null) row[effectiveMapping.procedure] = tc.procedure || '';
+    if (effectiveMapping.testData !== null) row[effectiveMapping.testData] = tc.test_data || '';
+    if (effectiveMapping.expectedResult !== null) {
+      row[effectiveMapping.expectedResult] = tc.expected_result || '';
+    }
+    if (effectiveMapping.actualResult !== null) {
+      row[effectiveMapping.actualResult] = tc.actual_result || '';
+    }
+    if (effectiveMapping.status !== null) row[effectiveMapping.status] = 'Untested';
+    if (effectiveMapping.remark !== null) {
+      row[effectiveMapping.remark] = `${tc.category || 'Functional'} · ${tc.priority || 'Medium'} Priority${tc.qa_mentor_tip ? ` — ${tc.qa_mentor_tip}` : ''}`;
     }
     return row;
   });
 
   const endRow = startRow + mappedRows.length - 1;
   const endColLetter = columnIndexToLetter(colCount - 1);
-  const range = `${quoteSheetTitle(sheetTitle)}!A${startRow}:${endColLetter}${endRow}`;
+
+  await ensureGridCapacity(
+    accessToken,
+    spreadsheetId,
+    liveTab.sheetId,
+    liveTab.rowCount,
+    liveTab.columnCount,
+    endRow,
+    colCount
+  );
+
+  // If the active tab is completely empty, populate Row 1 headers first so saved test cases have labels
+  const formatRequests: Array<Record<string, unknown>> = [];
+  if (liveLastRow === 0) {
+    const headerRow = Array<string>(colCount).fill('');
+    if (effectiveMapping.testId !== null) headerRow[effectiveMapping.testId] = 'TEST ID';
+    if (effectiveMapping.description !== null) headerRow[effectiveMapping.description] = 'TEST DESCRIPTION';
+    if (effectiveMapping.procedure !== null) headerRow[effectiveMapping.procedure] = 'TEST PROCEDURE';
+    if (effectiveMapping.testData !== null) headerRow[effectiveMapping.testData] = 'TEST DATA';
+    if (effectiveMapping.expectedResult !== null) headerRow[effectiveMapping.expectedResult] = 'EXPECTED RESULT';
+    if (effectiveMapping.actualResult !== null) headerRow[effectiveMapping.actualResult] = 'ACTUAL RESULT';
+    if (effectiveMapping.status !== null) headerRow[effectiveMapping.status] = 'STATUS';
+    if (effectiveMapping.remark !== null) headerRow[effectiveMapping.remark] = 'REMARKS / QA NOTE';
+
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${quoteSheetTitle(liveTab.title)}!A1:${endColLetter}1`)}?valueInputOption=RAW`,
+      accessToken,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ values: [headerRow] }),
+      }
+    );
+
+    formatRequests.push({
+      repeatCell: {
+        range: {
+          sheetId: liveTab.sheetId,
+          startRowIndex: 0,
+          endRowIndex: 1,
+          startColumnIndex: 0,
+          endColumnIndex: colCount,
+        },
+        cell: {
+          userEnteredFormat: {
+            backgroundColor: HEADER_AMBER_BG,
+            textFormat: { bold: true },
+            verticalAlignment: 'MIDDLE',
+          },
+        },
+        fields: 'userEnteredFormat(backgroundColor,textFormat.bold,verticalAlignment)',
+      },
+    });
+  }
+
+  const range = `${quoteSheetTitle(liveTab.title)}!A${startRow}:${endColLetter}${endRow}`;
 
   await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=RAW`,
@@ -695,41 +1061,206 @@ export async function writeUserStoryTestCasesToSheet(
     }
   );
 
-  await googleFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+  formatRequests.push({
+    repeatCell: {
+      range: {
+        sheetId: liveTab.sheetId,
+        startRowIndex: startRow - 1,
+        endRowIndex: endRow,
+        startColumnIndex: 0,
+        endColumnIndex: colCount,
+      },
+      cell: {
+        userEnteredFormat: {
+          backgroundColor: AI_GREEN_BG,
+          wrapStrategy: 'WRAP',
+          verticalAlignment: 'MIDDLE',
+        },
+      },
+      fields: 'userEnteredFormat(backgroundColor,wrapStrategy,verticalAlignment)',
+    },
+  });
+
+  const formattingApplied = await tryApplySheetFormatting(
     accessToken,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        requests: [
-          {
-            repeatCell: {
-              range: {
-                sheetId,
-                startRowIndex: startRow - 1,
-                endRowIndex: endRow,
-                startColumnIndex: 0,
-                endColumnIndex: colCount,
-              },
-              cell: {
-                userEnteredFormat: {
-                  backgroundColor: AI_GREEN_BG,
-                  wrapStrategy: 'WRAP',
-                  verticalAlignment: 'MIDDLE',
-                },
-              },
-              fields: 'userEnteredFormat(backgroundColor,wrapStrategy,verticalAlignment)',
-            },
-          },
-        ],
-      }),
-    }
+    spreadsheetId,
+    formatRequests
   );
 
   return {
-    tabTitle: sheetTitle,
+    tabTitle: liveTab.title,
     startRow,
     rowsWritten: mappedRows.length,
     createdTab: false,
+    formattingApplied,
+    spreadsheetUrl: meta.spreadsheetUrl,
+  };
+}
+
+/**
+ * Create a brand-new Google Sheet in the user's Google Drive and write staged test cases
+ * with frozen amber header (#FFF2CC), green AI rows (#C6EFCE), text wrap, and auto-resized columns.
+ */
+export async function createSpreadsheetWithTestCases(
+  accessToken: string,
+  spreadsheetTitle: string,
+  tabTitle: string,
+  testCases: StagedStoryTestCase[]
+): Promise<{
+  spreadsheetId: string;
+  spreadsheetUrl: string;
+  spreadsheetTitle: string;
+  tabTitle: string;
+  startRow: number;
+  rowsWritten: number;
+  formattingApplied: boolean;
+}> {
+  if (testCases.length === 0) {
+    throw new Error('Select at least one test case before creating a Google Sheet.');
+  }
+
+  const cleanSpreadsheetTitle = spreadsheetTitle.trim() || 'QA AI Mentor Test Cases';
+  const cleanTabTitle = sanitizeTabTitle(tabTitle, 'Test_Cases');
+  const headers = [
+    'TEST ID',
+    'SECTION',
+    'TEST DESCRIPTION',
+    'TEST PROCEDURE',
+    'TEST DATA',
+    'EXPECTED RESULT',
+    'ACTUAL RESULT',
+    'CATEGORY',
+    'PRIORITY',
+    'QA MENTOR NOTE',
+  ];
+
+  const created = await googleFetch<{
+    spreadsheetId: string;
+    spreadsheetUrl?: string;
+    properties?: { title?: string };
+    sheets?: Array<{ properties?: { sheetId?: number; title?: string } }>;
+  }>('https://sheets.googleapis.com/v4/spreadsheets', accessToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      properties: {
+        title: cleanSpreadsheetTitle,
+      },
+      sheets: [
+        {
+          properties: {
+            title: cleanTabTitle,
+            gridProperties: {
+              frozenRowCount: 1,
+              rowCount: Math.max(1000, testCases.length + 50),
+              columnCount: Math.max(26, headers.length),
+            },
+          },
+        },
+      ],
+    }),
+  });
+
+  const spreadsheetId = created.spreadsheetId;
+  const sheetId = created.sheets?.[0]?.properties?.sheetId ?? 0;
+  const resolvedTabTitle = created.sheets?.[0]?.properties?.title || cleanTabTitle;
+  const spreadsheetUrl =
+    created.spreadsheetUrl ||
+    `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
+
+  const dataRows = testCases.map((tc) => [
+    tc.test_id || '',
+    tc.section || '',
+    tc.description || '',
+    tc.procedure || '',
+    tc.test_data || '',
+    tc.expected_result || '',
+    tc.actual_result || '',
+    tc.category || '',
+    tc.priority || '',
+    tc.qa_mentor_tip || '',
+  ]);
+
+  const allValues = [headers, ...dataRows];
+  const endRow = allValues.length;
+  const range = `${quoteSheetTitle(resolvedTabTitle)}!A1:J${endRow}`;
+
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=RAW`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ values: allValues }),
+    }
+  );
+
+  const formatRequests: Array<Record<string, unknown>> = [
+    {
+      repeatCell: {
+        range: {
+          sheetId,
+          startRowIndex: 0,
+          endRowIndex: 1,
+          startColumnIndex: 0,
+          endColumnIndex: headers.length,
+        },
+        cell: {
+          userEnteredFormat: {
+            backgroundColor: HEADER_AMBER_BG,
+            textFormat: { bold: true },
+            verticalAlignment: 'MIDDLE',
+          },
+        },
+        fields: 'userEnteredFormat(backgroundColor,textFormat.bold,verticalAlignment)',
+      },
+    },
+  ];
+
+  if (dataRows.length > 0) {
+    formatRequests.push({
+      repeatCell: {
+        range: {
+          sheetId,
+          startRowIndex: 1,
+          endRowIndex: endRow,
+          startColumnIndex: 0,
+          endColumnIndex: headers.length,
+        },
+        cell: {
+          userEnteredFormat: {
+            backgroundColor: AI_GREEN_BG,
+            wrapStrategy: 'WRAP',
+            verticalAlignment: 'MIDDLE',
+          },
+        },
+        fields: 'userEnteredFormat(backgroundColor,wrapStrategy,verticalAlignment)',
+      },
+    });
+  }
+
+  formatRequests.push({
+    autoResizeDimensions: {
+      dimensions: {
+        sheetId,
+        dimension: 'COLUMNS',
+        startIndex: 0,
+        endIndex: headers.length,
+      },
+    },
+  });
+
+  const formattingApplied = await tryApplySheetFormatting(
+    accessToken,
+    spreadsheetId,
+    formatRequests
+  );
+
+  return {
+    spreadsheetId,
+    spreadsheetUrl,
+    spreadsheetTitle: created.properties?.title || cleanSpreadsheetTitle,
+    tabTitle: resolvedTabTitle,
+    startRow: 2,
+    rowsWritten: dataRows.length,
+    formattingApplied,
   };
 }

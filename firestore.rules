@@ -1,0 +1,406 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ================= GLOBAL PRIMITIVES =================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser()
+        && (
+          request.auth.token.email == 'tcjishnuprasad@gmail.com' ||
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmail(val) {
+      return val is string && val.size() >= 3 && val.size() <= 254 && val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isValidHttpUrl(val) {
+      return val is string && val.size() >= 8 && val.size() <= 1000 && val.matches('^https?://.+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // ================= VALIDATION BLUEPRINTS =================
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'alertEmail', 'autoEmailEnabled',
+          'lastAlertSentAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'alertEmail', 'autoEmailEnabled',
+          'lastAlertSentAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isValidEmail(data.email)
+        && data.displayName is string && data.displayName.size() <= 120
+        && isValidEmail(data.alertEmail)
+        && data.autoEmailEnabled is bool
+        && data.lastAlertSentAt is string && data.lastAlertSentAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRedmineIssue(data, userId, issueId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'issueKey', 'title', 'url', 'status', 'percentage',
+          'priority', 'dueDate', 'notes', 'completedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'issueKey', 'title', 'url', 'status', 'percentage',
+          'priority', 'dueDate', 'notes', 'completedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == issueId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.issueKey is string && data.issueKey.size() >= 1 && data.issueKey.size() <= 32
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && isValidHttpUrl(data.url)
+        && data.status is string && data.status in ['pending', 'complete']
+        && data.percentage is int && data.percentage >= 0 && data.percentage <= 100
+        && data.priority is string && data.priority in ['High', 'Medium', 'Low']
+        && data.dueDate is string && data.dueDate.size() <= 20
+        && data.notes is string && data.notes.size() <= 1000
+        && data.completedAt is string && data.completedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMediaUpload(data, userId, uploadId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'moduleName', 'targetUrl', 'notes', 'savedSpecPath',
+          'mediaSummary', 'suggestedFileName', 'playwrightSpec', 'files', 'checks',
+          'testCases', 'uploadedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'moduleName', 'targetUrl', 'notes', 'savedSpecPath',
+          'mediaSummary', 'suggestedFileName', 'playwrightSpec', 'files', 'checks',
+          'testCases', 'uploadedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == uploadId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.moduleName is string && data.moduleName.size() >= 1 && data.moduleName.size() <= 200
+        && data.targetUrl is string && data.targetUrl.size() <= 1000
+        && data.notes is string && data.notes.size() <= 2000
+        && data.savedSpecPath is string && data.savedSpecPath.size() <= 300
+        && data.mediaSummary is string && data.mediaSummary.size() <= 4000
+        && data.suggestedFileName is string && data.suggestedFileName.size() <= 120
+        && data.playwrightSpec is string && data.playwrightSpec.size() <= 60000
+        && data.files is list && data.files.size() <= 20
+        && (data.files.size() == 0 || data.files[0] is map)
+        && data.checks is list && data.checks.size() <= 50
+        && (data.checks.size() == 0 || data.checks[0] is map)
+        && data.testCases is list && data.testCases.size() <= 100
+        && (data.testCases.size() == 0 || data.testCases[0] is map)
+        && data.uploadedAt is string && data.uploadedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceState(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'workspaceView', 'mentorTab', 'lastSpreadsheetId',
+          'lastSpreadsheetTitle', 'lastTabTitle', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'workspaceView', 'mentorTab', 'lastSpreadsheetId',
+          'lastSpreadsheetTitle', 'lastTabTitle', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.workspaceView is string && data.workspaceView in ['dashboard', 'redmine', 'sheets', 'ailab']
+        && data.mentorTab is string && data.mentorTab in ['agent', 'review', 'story', 'media', 'pwdocs', 'devhandoff', 'suggestions', 'testdata']
+        && data.lastSpreadsheetId is string && data.lastSpreadsheetId.size() <= 200
+        && data.lastSpreadsheetTitle is string && data.lastSpreadsheetTitle.size() <= 200
+        && data.lastTabTitle is string && data.lastTabTitle.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAiLabRecord(data, userId, recordId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'kind', 'title', 'model', 'summary', 'payloadJson',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'kind', 'title', 'model', 'summary', 'payloadJson',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == recordId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.kind is string && data.kind in ['chat', 'research', 'doc', 'transcript']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.model is string && data.model.size() <= 80
+        && data.summary is string && data.summary.size() <= 4000
+        && data.payloadJson is string && data.payloadJson.size() <= 120000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedTestWork(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'storyCases', 'storySuggestionNote', 'stagedSuggestions',
+          'suggestCoverageSummaryJson', 'devExplanationJson', 'reviewResultJson',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'storyCases', 'storySuggestionNote', 'stagedSuggestions',
+          'suggestCoverageSummaryJson', 'devExplanationJson', 'reviewResultJson',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.storyCases is list && data.storyCases.size() <= 200
+        && (data.storyCases.size() == 0 || data.storyCases[0] is map)
+        && data.storySuggestionNote is string && data.storySuggestionNote.size() <= 2000
+        && data.stagedSuggestions is list && data.stagedSuggestions.size() <= 200
+        && (data.stagedSuggestions.size() == 0 || data.stagedSuggestions[0] is map)
+        && data.suggestCoverageSummaryJson is string && data.suggestCoverageSummaryJson.size() <= 8000
+        && data.devExplanationJson is string && data.devExplanationJson.size() <= 120000
+        && data.reviewResultJson is string && data.reviewResultJson.size() <= 120000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ================= COLLECTION RULES =================
+    match /users/{userId} {
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+      allow list: if isAdmin();
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update alert notification settings
+          incoming().diff(existing()).affectedKeys().hasOnly(['alertEmail', 'autoEmailEnabled', 'lastAlertSentAt', 'updatedAt']) ||
+          // Action: Sync profile identity fields on login
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt'])
+        );
+
+      allow delete: if false;
+
+      // Redmine Assigned Testing Issues Subcollection
+      match /redmineIssues/{issueId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(issueId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(issueId)
+          && isValidRedmineIssue(incoming(), userId, issueId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(issueId)
+          && isValidRedmineIssue(incoming(), userId, issueId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && (
+            // Action: Quick progress / status toggle
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'percentage', 'completedAt', 'updatedAt']) ||
+            // Action: Full issue edit
+            incoming().diff(existing()).affectedKeys().hasOnly(['url', 'issueKey', 'title', 'status', 'percentage', 'priority', 'dueDate', 'notes', 'completedAt', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(issueId)
+          && existing().ownerId == request.auth.uid
+          && parentUserExists(userId);
+      }
+
+      // Saved Uploaded Media QA History Subcollection
+      match /mediaUploads/{uploadId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(uploadId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(uploadId)
+          && isValidMediaUpload(incoming(), userId, uploadId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(uploadId)
+          && isValidMediaUpload(incoming(), userId, uploadId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && (
+            // Action: Update generated test cases, Playwright spec, or saved path
+            incoming().diff(existing()).affectedKeys().hasOnly(['testCases', 'playwrightSpec', 'savedSpecPath', 'checks', 'updatedAt']) ||
+            // Action: Update upload metadata notes
+            incoming().diff(existing()).affectedKeys().hasOnly(['moduleName', 'targetUrl', 'notes', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(uploadId)
+          && existing().ownerId == request.auth.uid
+          && parentUserExists(userId);
+      }
+
+      // Compact Workspace View & Last Sheet Preferences
+      match /workspace/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && docId == 'state';
+        allow list: if false;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && docId == 'state'
+          && isValidWorkspaceState(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && docId == 'state'
+          && isValidWorkspaceState(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && (
+            // Action: Update active view or linked sheet metadata
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'workspaceView', 'mentorTab', 'lastSpreadsheetId',
+              'lastSpreadsheetTitle', 'lastTabTitle', 'updatedAt'
+            ])
+          );
+
+        allow delete: if false;
+      }
+
+      // Permanently Saved Generated Test Cases & QA Work
+      match /savedTestWork/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && docId == 'current';
+        allow list: if false;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && docId == 'current'
+          && isValidSavedTestWork(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && docId == 'current'
+          && isValidSavedTestWork(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && (
+            // Action: Save generated test cases, suggestions, dev handoff, or review output
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'storyCases', 'storySuggestionNote', 'stagedSuggestions',
+              'suggestCoverageSummaryJson', 'devExplanationJson', 'reviewResultJson',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if false;
+      }
+
+      // Saved AI Lab Records (Chatbot threads, Deep Research reports, Document analyses, Audio transcripts)
+      match /aiLabRecords/{recordId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(recordId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(recordId)
+          && isValidAiLabRecord(incoming(), userId, recordId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(recordId)
+          && isValidAiLabRecord(incoming(), userId, recordId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().kind == existing().kind
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'model', 'summary', 'payloadJson', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(recordId)
+          && existing().ownerId == request.auth.uid
+          && parentUserExists(userId);
+      }
+    }
+  }
+}

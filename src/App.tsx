@@ -15,6 +15,9 @@ import {
   Sparkles,
   Users,
   Bot,
+  ClipboardCheck,
+  BookOpen,
+  Menu,
 } from 'lucide-react';
 import type { User as FirebaseUser } from 'firebase/auth';
 import {
@@ -134,6 +137,9 @@ import { RedmineTrackerView } from './components/RedmineTrackerView';
 import { PendingAlertModal } from './components/PendingAlertModal';
 import { UsersTableView, type RegisteredUserDisplayRow } from './components/UsersTableView';
 import { AILabWorkspace } from './components/ailab/AILabWorkspace';
+import { QAStandardsHub } from './components/QAStandardsHub';
+import { ManualDocsView } from './components/ManualDocsView';
+import { AppSidebar } from './components/layout/AppSidebar';
 
 const EMPTY_MAPPING: ColumnMapping = {
   testId: 0,
@@ -232,6 +238,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mentorTab, setMentorTab] = useState<MentorTab>('review');
   const [isMentorExpanded, setIsMentorExpanded] = useState(false);
   const [isMentorMinimized, setIsMentorMinimized] = useState(() =>
@@ -681,7 +688,9 @@ export default function App() {
       return;
     }
     const persistedView: 'dashboard' | 'redmine' | 'sheets' | 'ailab' =
-      workspaceView === 'users' ? 'dashboard' : workspaceView;
+      workspaceView === 'users' || workspaceView === 'standards' || workspaceView === 'docs'
+        ? 'dashboard'
+        : workspaceView;
     const nextPrefs = {
       workspaceView: persistedView,
       mentorTab,
@@ -1424,8 +1433,14 @@ export default function App() {
         setAuthError(null);
       } else {
         const rawMessage = err?.message || 'Google sign-in failed. Please try again.';
+        const isUnauthorizedDomain =
+          code === 'auth/unauthorized-domain' || /unauthorized-domain/i.test(rawMessage);
         const isAccessDenied = /access_denied|verification|testing/i.test(rawMessage);
-        const message = isAccessDenied
+        const currentHost =
+          typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        const message = isUnauthorizedDomain
+          ? `Domain "${currentHost}" is not authorized in Firebase yet. In Firebase Console → Authentication → Settings → Authorized domains, click "Add domain" and add "${currentHost}" (without https://).`
+          : isAccessDenied
           ? 'This Google account is not yet approved for Google Sheets sync. You can still generate test cases, auto-save in your workspace, and export CSV/PDF immediately.'
           : rawMessage;
         if (appUser) {
@@ -2759,12 +2774,61 @@ export default function App() {
     );
   }
 
+  const currentPageTitle =
+    workspaceView === 'dashboard'
+      ? 'Dashboard'
+      : workspaceView === 'redmine'
+      ? 'Redmine Issues'
+      : workspaceView === 'ailab'
+      ? 'AI Lab'
+      : workspaceView === 'standards'
+      ? 'QA Standards Hub'
+      : workspaceView === 'docs'
+      ? 'Manual Testing Docs'
+      : workspaceView === 'users'
+      ? 'Registered Users'
+      : mentorTab === 'media'
+      ? 'Media & E2E'
+      : mentorTab === 'pwdocs'
+      ? 'Playwright Docs'
+      : mentorTab === 'agent'
+      ? 'AI Agent'
+      : 'Sheets QA';
+
   return (
-    <div className="h-dvh flex flex-col bg-[#FAFAF9] text-[#18181B] overflow-hidden">
-      {/* Top Bar Contract: Compact mobile app bar (48px) expanding to 3-zone desktop header (56px) */}
-      <header className="h-12 md:h-14 shrink-0 bg-white border-b border-stone-200 px-3 sm:px-4 flex items-center justify-between gap-2 sm:gap-6">
-        {/* Zone 1: Brand + Breadcrumb */}
+    <div className="h-dvh flex bg-[#FAFAF9] text-[#18181B] overflow-hidden">
+      <AppSidebar
+        open={mobileMenuOpen}
+        onClose={() => setMobileMenuOpen(false)}
+        workspaceView={workspaceView}
+        mentorTab={mentorTab}
+        isMentorMinimized={isMentorMinimized}
+        pendingRedmineCount={pendingRedmineIssues.length}
+        isAdminUser={isAdminUser}
+        userName={appUser?.name || ''}
+        userEmail={appUser?.email || ''}
+        onNavigate={({ view, mentorTab: nextMentorTab, openMentor }) => {
+          setWorkspaceView(view);
+          if (nextMentorTab) setMentorTab(nextMentorTab);
+          if (openMentor) setIsMentorMinimized(false);
+        }}
+        onSignOut={handleSignOut}
+      />
+
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+      {/* Minimal Single-Row Header (48px mobile / 56px desktop) */}
+      <header className="h-12 md:h-14 shrink-0 bg-white border-b border-stone-200 px-3 sm:px-5 flex items-center justify-between gap-3">
+        {/* Left: Mobile drawer trigger + contextual sheets toggle + current page title */}
         <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            aria-label="Open navigation menu"
+            className="lg:hidden min-h-[36px] min-w-[36px] inline-flex items-center justify-center text-zinc-600 hover:text-[#3730A3] rounded-md hover:bg-stone-100 transition-colors cursor-pointer shrink-0"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+
           {workspaceView === 'sheets' && (
             <button
               type="button"
@@ -2777,18 +2841,14 @@ export default function App() {
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => setWorkspaceView('dashboard')}
-            className="font-display text-sm font-bold tracking-tight text-[#3730A3] whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            QA AI Mentor
-          </button>
+          <span className="font-display text-sm md:text-[15px] font-semibold tracking-tight text-[#18181B] whitespace-nowrap truncate">
+            {currentPageTitle}
+          </span>
 
           {workspaceView === 'sheets' && activeSpreadsheet && (
             <>
               <span className="hidden md:inline text-stone-300 shrink-0">/</span>
-              <span className="hidden md:inline text-xs font-medium text-zinc-700 truncate max-w-[180px]">
+              <span className="hidden md:inline text-xs font-medium text-zinc-600 truncate max-w-[200px]">
                 {activeSpreadsheet.title}
               </span>
             </>
@@ -2796,140 +2856,16 @@ export default function App() {
 
           {workspaceView === 'sheets' && activeTabTitle && (
             <>
-              <span className="hidden lg:inline text-stone-300 shrink-0">/</span>
-              <span className="hidden lg:inline text-xs font-mono text-zinc-500 truncate max-w-[130px]">
+              <span className="hidden xl:inline text-stone-300 shrink-0">/</span>
+              <span className="hidden xl:inline text-xs font-mono text-zinc-500 truncate max-w-[140px]">
                 {activeTabTitle}
               </span>
             </>
           )}
         </div>
 
-        {/* Zone 2: Desktop single-line navigation links (mobile uses bottom thumb-zone tab bar) */}
-        <nav className="hidden md:flex items-center gap-5 text-xs font-medium text-zinc-600 overflow-x-auto">
-          <button
-            type="button"
-            onClick={() => setWorkspaceView('dashboard')}
-            className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              workspaceView === 'dashboard'
-                ? 'border-[#3730A3] text-[#3730A3] font-semibold'
-                : 'border-transparent hover:text-[#3730A3]'
-            }`}
-          >
-            Dashboard
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setWorkspaceView('redmine')}
-            className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              workspaceView === 'redmine'
-                ? 'border-[#3730A3] text-[#3730A3] font-semibold'
-                : 'border-transparent hover:text-[#3730A3]'
-            }`}
-          >
-            Redmine{pendingRedmineIssues.length > 0 ? ` (${pendingRedmineIssues.length})` : ''}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setWorkspaceView('sheets');
-              if (mentorTab === 'media' || mentorTab === 'pwdocs' || mentorTab === 'agent') {
-                setMentorTab('review');
-              }
-            }}
-            className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              workspaceView === 'sheets' &&
-              mentorTab !== 'media' &&
-              mentorTab !== 'pwdocs' &&
-              mentorTab !== 'agent'
-                ? 'border-[#3730A3] text-[#3730A3] font-semibold'
-                : 'border-transparent hover:text-[#3730A3]'
-            }`}
-          >
-            Sheets QA
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setWorkspaceView('sheets');
-              setMentorTab('media');
-              setIsMentorMinimized(false);
-            }}
-            className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              workspaceView === 'sheets' && mentorTab === 'media' && !isMentorMinimized
-                ? 'border-[#3730A3] text-[#3730A3] font-semibold'
-                : 'border-transparent hover:text-[#3730A3]'
-            }`}
-          >
-            Media & E2E
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setWorkspaceView('sheets');
-              setMentorTab('pwdocs');
-              setIsMentorMinimized(false);
-            }}
-            className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              workspaceView === 'sheets' && mentorTab === 'pwdocs' && !isMentorMinimized
-                ? 'border-[#3730A3] text-[#3730A3] font-semibold'
-                : 'border-transparent hover:text-[#3730A3]'
-            }`}
-          >
-            PW Docs
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setWorkspaceView('sheets');
-              setMentorTab('agent');
-              setIsMentorMinimized(false);
-            }}
-            className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1 ${
-              workspaceView === 'sheets' && mentorTab === 'agent' && !isMentorMinimized
-                ? 'border-[#3730A3] text-[#3730A3] font-semibold'
-                : 'border-transparent hover:text-[#3730A3]'
-            }`}
-          >
-            <Bot className="w-3.5 h-3.5" />
-            <span>AI Agent</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setWorkspaceView('ailab')}
-            className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1 ${
-              workspaceView === 'ailab'
-                ? 'border-[#3730A3] text-[#3730A3] font-semibold'
-                : 'border-transparent hover:text-[#3730A3]'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>AI Lab</span>
-          </button>
-
-          {isAdminUser && (
-            <button
-              type="button"
-              onClick={() => setWorkspaceView('users')}
-              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1 ${
-                workspaceView === 'users'
-                  ? 'border-[#3730A3] text-[#3730A3] font-semibold'
-                  : 'border-transparent hover:text-[#3730A3]'
-              }`}
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span>Users</span>
-            </button>
-          )}
-        </nav>
-
-        {/* Zone 3: Sheet actions + User session */}
-        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+        {/* Right: Contextual sheet actions + compact alert bell + mobile sign out */}
+        <div className="flex items-center gap-2 shrink-0">
           {workspaceView === 'sheets' &&
             activeSpreadsheet &&
             !isLocalExcelSpreadsheetId(activeSpreadsheet.spreadsheetId) && (
@@ -2940,10 +2876,10 @@ export default function App() {
                 disabled={isLoadingSheet}
                 title="Refresh active tab from Google Sheets"
                 aria-label="Sync active Google Sheet tab"
-                className="inline-flex items-center justify-center gap-1.5 min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-zinc-700 bg-white border border-stone-200 rounded-md hover:bg-[#FAFAF9] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[34px] px-2.5 py-1.5 text-xs font-medium text-zinc-700 bg-white border border-stone-200 rounded-md hover:bg-[#FAFAF9] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isLoadingSheet ? 'animate-spin' : ''}`} />
-                <span className="hidden sm:inline">Sync Sheet</span>
+                <span className="hidden sm:inline">Sync</span>
               </button>
               <a
                 href={activeSpreadsheet.spreadsheetUrl}
@@ -2951,28 +2887,12 @@ export default function App() {
                 rel="noopener noreferrer"
                 title="Open spreadsheet in Google Sheets"
                 aria-label="Open spreadsheet in Google Sheets"
-                className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-zinc-600 bg-white border border-stone-200 rounded-md hover:bg-[#FAFAF9] hover:text-[#3730A3] transition-colors whitespace-nowrap shrink-0"
+                className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-zinc-600 bg-white border border-stone-200 rounded-md hover:bg-[#FAFAF9] hover:text-[#3730A3] transition-colors whitespace-nowrap shrink-0"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span className="hidden xl:inline">Open</span>
               </a>
             </>
-          )}
-
-          {isAdminUser && (
-            <button
-              type="button"
-              onClick={() => setWorkspaceView('users')}
-              title="Registered Users"
-              aria-label="Open registered users table"
-              className={`md:hidden inline-flex items-center justify-center min-h-[36px] min-w-[36px] px-2 py-1 text-xs font-semibold rounded-md cursor-pointer shrink-0 ${
-                workspaceView === 'users'
-                  ? 'bg-[#3730A3] text-white'
-                  : 'text-zinc-600 hover:text-[#3730A3] hover:bg-stone-100'
-              }`}
-            >
-              <Users className="w-4 h-4" />
-            </button>
           )}
 
           {pendingRedmineIssues.length > 0 && (
@@ -2981,40 +2901,21 @@ export default function App() {
               onClick={() => setShowPendingAlertModal(true)}
               title={`${pendingRedmineIssues.length} pending Redmine alert`}
               aria-label={`Open pending Redmine alerts (${pendingRedmineIssues.length})`}
-              className="md:hidden inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1 text-xs font-semibold text-[#F97316] bg-[#FFF7ED] border border-[#F97316]/30 rounded-md cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-semibold text-[#C2410C] bg-[#FFF7ED] border border-[#F97316]/30 rounded-md cursor-pointer shrink-0 whitespace-nowrap"
             >
               <BellRing className="w-3.5 h-3.5" />
               <span className="font-mono tabular-nums">{pendingRedmineIssues.length}</span>
             </button>
           )}
 
-          <div
-            className="hidden lg:block text-right"
-            title={
-              appUser?.mobile
-                ? `${appUser.name} · ${appUser.email} · ${appUser.mobile}`
-                : `${appUser?.name || ''} · ${appUser?.email || ''}`
-            }
-          >
-            <div className="text-xs font-semibold text-[#18181B] max-w-[170px] truncate leading-tight">
-              {appUser?.name || appUser?.email}
-            </div>
-            {appUser?.email && appUser?.name && (
-              <div className="text-[11px] text-zinc-500 max-w-[170px] truncate leading-tight">
-                {appUser.email}
-              </div>
-            )}
-          </div>
-
           <button
             type="button"
             onClick={handleSignOut}
             title="Sign out"
             aria-label="Sign out"
-            className="inline-flex items-center justify-center gap-1.5 min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-zinc-600 hover:text-[#18181B] hover:bg-stone-100 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="lg:hidden inline-flex items-center justify-center min-h-[36px] min-w-[36px] p-1.5 text-zinc-600 hover:text-[#18181B] hover:bg-stone-100 rounded-md transition-colors cursor-pointer shrink-0"
           >
-            <LogOut className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Sign Out</span>
+            <LogOut className="w-4 h-4" />
           </button>
         </div>
       </header>
@@ -3171,6 +3072,18 @@ export default function App() {
           }}
         />
       )}
+
+      {workspaceView === 'standards' && (
+        <QAStandardsHub
+          firebaseUid={firebaseCloudUid}
+          isAdmin={isAdminUser}
+          currentUserName={
+            appUser?.name || firebaseUser?.displayName || appUser?.email?.split('@')[0] || 'QA Tester'
+          }
+        />
+      )}
+
+      {workspaceView === 'docs' && <ManualDocsView />}
 
       {workspaceView === 'sheets' && (
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
@@ -3599,34 +3512,27 @@ export default function App() {
 
         <button
           type="button"
-          onClick={() => {
-            setWorkspaceView('sheets');
-            setIsMentorMinimized(false);
-          }}
+          onClick={() => setWorkspaceView('standards')}
           className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[10px] font-medium transition-colors cursor-pointer ${
-            workspaceView === 'sheets' && !isMentorMinimized
-              ? 'text-[#3730A3] font-semibold'
-              : 'text-zinc-500'
+            workspaceView === 'standards' ? 'text-[#3730A3] font-semibold' : 'text-zinc-500'
           }`}
         >
-          <Bot className="w-[18px] h-[18px]" />
-          <span>Mentor</span>
+          <ClipboardCheck className="w-[18px] h-[18px]" />
+          <span>QA Hub</span>
         </button>
 
         <button
           type="button"
-          onClick={() => {
-            setAiLabTab('chat');
-            setWorkspaceView('ailab');
-          }}
+          onClick={() => setWorkspaceView('docs')}
           className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[10px] font-medium transition-colors cursor-pointer ${
-            workspaceView === 'ailab' ? 'text-[#3730A3] font-semibold' : 'text-zinc-500'
+            workspaceView === 'docs' ? 'text-[#3730A3] font-semibold' : 'text-zinc-500'
           }`}
         >
-          <Sparkles className="w-[18px] h-[18px]" />
-          <span>AI Lab</span>
+          <BookOpen className="w-[18px] h-[18px]" />
+          <span>Docs</span>
         </button>
       </nav>
+      </div>
 
       {/* Pending Redmine App-Open Alert & Email Modal */}
       <PendingAlertModal

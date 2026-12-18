@@ -205,6 +205,59 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidQaHubContent(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'coverageMatrix', 'atomicSchema', 'rtmRows',
+          'moduleChecklists', 'goodVsBad', 'severityGuide', 'designTechniques',
+          'playwrightChecklist', 'a11yBasics', 'playwrightSnippets',
+          'preReviewItems', 'checkedModuleIds', 'checkedPreIds',
+          'seniorSuggestions', 'seniorUpdates',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'coverageMatrix', 'atomicSchema', 'rtmRows',
+          'moduleChecklists', 'goodVsBad', 'severityGuide', 'designTechniques',
+          'playwrightChecklist', 'a11yBasics', 'playwrightSnippets',
+          'preReviewItems', 'checkedModuleIds', 'checkedPreIds',
+          'seniorSuggestions', 'seniorUpdates',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.coverageMatrix is list && data.coverageMatrix.size() <= 40
+        && (data.coverageMatrix.size() == 0 || data.coverageMatrix[0] is map)
+        && data.atomicSchema is list && data.atomicSchema.size() <= 40
+        && (data.atomicSchema.size() == 0 || data.atomicSchema[0] is map)
+        && data.rtmRows is list && data.rtmRows.size() <= 150
+        && (data.rtmRows.size() == 0 || data.rtmRows[0] is map)
+        && data.moduleChecklists is list && data.moduleChecklists.size() <= 30
+        && (data.moduleChecklists.size() == 0 || data.moduleChecklists[0] is map)
+        && data.goodVsBad is list && data.goodVsBad.size() <= 40
+        && (data.goodVsBad.size() == 0 || data.goodVsBad[0] is map)
+        && data.severityGuide is list && data.severityGuide.size() <= 25
+        && (data.severityGuide.size() == 0 || data.severityGuide[0] is map)
+        && data.designTechniques is list && data.designTechniques.size() <= 25
+        && (data.designTechniques.size() == 0 || data.designTechniques[0] is map)
+        && data.playwrightChecklist is list && data.playwrightChecklist.size() <= 40
+        && (data.playwrightChecklist.size() == 0 || data.playwrightChecklist[0] is string)
+        && data.a11yBasics is list && data.a11yBasics.size() <= 30
+        && (data.a11yBasics.size() == 0 || data.a11yBasics[0] is map)
+        && data.playwrightSnippets is list && data.playwrightSnippets.size() <= 30
+        && (data.playwrightSnippets.size() == 0 || data.playwrightSnippets[0] is map)
+        && data.preReviewItems is list && data.preReviewItems.size() <= 40
+        && (data.preReviewItems.size() == 0 || data.preReviewItems[0] is map)
+        && data.checkedModuleIds is list && data.checkedModuleIds.size() <= 300
+        && (data.checkedModuleIds.size() == 0 || data.checkedModuleIds[0] is string)
+        && data.checkedPreIds is list && data.checkedPreIds.size() <= 40
+        && (data.checkedPreIds.size() == 0 || data.checkedPreIds[0] is string)
+        && data.seniorSuggestions is list && data.seniorSuggestions.size() <= 100
+        && (data.seniorSuggestions.size() == 0 || data.seniorSuggestions[0] is map)
+        && data.seniorUpdates is list && data.seniorUpdates.size() <= 50
+        && (data.seniorUpdates.size() == 0 || data.seniorUpdates[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ================= COLLECTION RULES =================
     match /users/{userId} {
       allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
@@ -400,6 +453,44 @@ service cloud.firestore {
           && isValidId(recordId)
           && existing().ownerId == request.auth.uid
           && parentUserExists(userId);
+      }
+
+      // Per-user Customizable QA Standards Hub Content & Senior QA Review Notes
+      match /qaHub/{docId} {
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && docId == 'content';
+        allow list: if false;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && docId == 'content'
+          && isValidQaHubContent(incoming(), userId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isValidQaHubContent(incoming(), userId)
+          && isValidId(userId)
+          && docId == 'content'
+          && (isOwner(userId) || isAdmin())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && (
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'coverageMatrix', 'atomicSchema', 'rtmRows', 'moduleChecklists',
+              'goodVsBad', 'severityGuide', 'designTechniques',
+              'playwrightChecklist', 'a11yBasics', 'playwrightSnippets',
+              'preReviewItems', 'checkedModuleIds', 'checkedPreIds',
+              'seniorSuggestions', 'seniorUpdates', 'updatedAt'
+            ])) ||
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+              'seniorSuggestions', 'seniorUpdates', 'updatedAt'
+            ]))
+          );
+
+        allow delete: if false;
       }
     }
   }

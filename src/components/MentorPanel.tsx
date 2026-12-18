@@ -186,14 +186,33 @@ interface MentorPanelProps {
   onAskAgentAboutCase?: (prompt: string, scope?: QAAgentScope, autoSend?: boolean) => void;
 }
 
+const CORE_COVERAGE_DEFAULTS = [
+  'Basic Functionality',
+  'UI Checks',
+  'Positive Functional',
+  'Negative Validation',
+  'Boundary Values (BVA/EP)',
+  'State & Persistence (F5/Back)',
+  'Role & Permissions (RBAC)',
+];
+
 const COVERAGE_OPTIONS = [
   'Basic Functionality',
   'UI Checks',
   'Positive Functional',
   'Negative Validation',
-  'Boundary Values',
-  'Role & Permissions',
-  'Edge & Async Cases',
+  'Boundary Values (BVA/EP)',
+  'Whitespace & Special Chars',
+  'Duplicate & Idempotency',
+  'State & Persistence (F5/Back)',
+  'Role & Permissions (RBAC)',
+  'API Contracts & BOLA Security',
+  'Edge & Async / Concurrency',
+  'Accessibility (WCAG 2.2 AA)',
+  'Performance & Core Web Vitals',
+  'Localization & Timezones',
+  'Cross-Browser & Responsive',
+  'Privacy, Exports & Alerts',
 ];
 
 function SeverityLabel({ severity }: { severity: string }) {
@@ -322,12 +341,7 @@ export function MentorPanel({
   const [idPrefixOverride, setIdPrefixOverride] = useState<string | null>(null);
   const [startNumOverride, setStartNumOverride] = useState<number | null>(null);
   const [coverageAreas, setCoverageAreas] = useState<string[]>([
-    'Basic Functionality',
-    'UI Checks',
-    'Positive Functional',
-    'Negative Validation',
-    'Boundary Values',
-    'Role & Permissions',
+    ...CORE_COVERAGE_DEFAULTS,
   ]);
   const [countMode, setCountMode] = useState<'auto' | 'custom'>('auto');
   const [customCount, setCustomCount] = useState(10);
@@ -1023,10 +1037,38 @@ export function MentorPanel({
                 </div>
               </div>
 
-              <div className="space-y-1.5">
-                <span className="block text-[11px] font-medium text-slate-600">
-                  Coverage Focus
-                </span>
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-600">
+                    Coverage Focus{' '}
+                    <span className="font-mono text-zinc-400 tabular-nums">
+                      ({coverageAreas.length}/{COVERAGE_OPTIONS.length})
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-2.5 text-[11px] font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setCoverageAreas([...CORE_COVERAGE_DEFAULTS])}
+                      className="text-zinc-500 hover:text-[#3730A3] cursor-pointer"
+                    >
+                      Core
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCoverageAreas([...COVERAGE_OPTIONS])}
+                      className="text-[#3730A3] hover:underline cursor-pointer"
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCoverageAreas([])}
+                      className="text-zinc-500 hover:text-[#DC2626] cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
                 <div className="flex flex-wrap gap-1.5">
                   {COVERAGE_OPTIONS.map((area) => {
                     const checked = coverageAreas.includes(area);
@@ -1035,7 +1077,7 @@ export function MentorPanel({
                         key={area}
                         type="button"
                         onClick={() => toggleCoverage(area)}
-                        className={`px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                        className={`min-h-[30px] px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
                           checked
                             ? 'bg-[#3730A3] text-white border-[#3730A3]'
                             : 'bg-white text-zinc-600 border-stone-200 hover:border-[#3730A3]/40'

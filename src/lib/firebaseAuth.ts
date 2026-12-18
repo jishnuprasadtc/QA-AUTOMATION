@@ -4,6 +4,7 @@ import {
   signInWithPopup,
   GoogleAuthProvider,
   onAuthStateChanged,
+  sendPasswordResetEmail,
   type Auth,
   type User,
 } from 'firebase/auth';
@@ -241,4 +242,13 @@ export const logout = async (): Promise<void> => {
   if (auth) {
     await auth.signOut();
   }
+};
+
+export const requestPasswordReset = async (email: string): Promise<'sent' | 'local_only'> => {
+  const normalized = email.trim().toLowerCase();
+  if (!auth) {
+    return 'local_only';
+  }
+  await sendPasswordResetEmail(auth, normalized);
+  return 'sent';
 };

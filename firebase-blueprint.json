@@ -444,6 +444,110 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "QaHubContent": {
+      "title": "QaHubContent",
+      "description": "Per-user customizable QA Standards Hub details including coverage matrix, atomic schema, RTM rows, module checklists, examples, bug/test design guides, Playwright snippets, and pre-review gate items.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "coverageMatrix": {
+          "type": "array",
+          "description": "Editable core manual testing coverage categories (max 40)."
+        },
+        "atomicSchema": {
+          "type": "array",
+          "description": "Editable atomic manual test case schema fields (max 40)."
+        },
+        "rtmRows": {
+          "type": "array",
+          "description": "Requirement-to-test-case traceability rows (max 150)."
+        },
+        "moduleChecklists": {
+          "type": "array",
+          "description": "Editable module checklists and items (max 30)."
+        },
+        "goodVsBad": {
+          "type": "array",
+          "description": "Editable Good vs Bad manual test case comparisons (max 40)."
+        },
+        "severityGuide": {
+          "type": "array",
+          "description": "Editable Severity vs Priority guide entries (max 25)."
+        },
+        "designTechniques": {
+          "type": "array",
+          "description": "Editable Test Design Techniques mini-guide entries (max 25)."
+        },
+        "playwrightChecklist": {
+          "type": "array",
+          "description": "Editable core Playwright suite checklist lines (max 40)."
+        },
+        "a11yBasics": {
+          "type": "array",
+          "description": "Editable Accessibility and Performance basics entries (max 30)."
+        },
+        "playwrightSnippets": {
+          "type": "array",
+          "description": "Editable Python vs TypeScript Playwright comparison snippets (max 30)."
+        },
+        "preReviewItems": {
+          "type": "array",
+          "description": "Editable Pre-Review Gate checklist items (max 40)."
+        },
+        "checkedModuleIds": {
+          "type": "array",
+          "description": "Completed module checklist item IDs (max 300)."
+        },
+        "checkedPreIds": {
+          "type": "array",
+          "description": "Completed pre-review gate item IDs (max 40)."
+        },
+        "seniorSuggestions": {
+          "type": "array",
+          "description": "Senior QA review suggestions linked to specific test cases (max 100)."
+        },
+        "seniorUpdates": {
+          "type": "array",
+          "description": "Senior QA updates, guideline changes, and release review notes (max 50)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "coverageMatrix",
+        "atomicSchema",
+        "rtmRows",
+        "moduleChecklists",
+        "goodVsBad",
+        "severityGuide",
+        "designTechniques",
+        "playwrightChecklist",
+        "a11yBasics",
+        "playwrightSnippets",
+        "preReviewItems",
+        "checkedModuleIds",
+        "checkedPreIds",
+        "seniorSuggestions",
+        "seniorUpdates",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -470,6 +574,10 @@
     "/users/{userId}/aiLabRecords/{recordId}": {
       "schema": { "$ref": "#/entities/AiLabRecord" },
       "description": "Per-user saved AI Lab chatbot threads, deep research reports, document analyses, and audio transcripts."
+    },
+    "/users/{userId}/qaHub/{docId}": {
+      "schema": { "$ref": "#/entities/QaHubContent" },
+      "description": "Per-user customizable QA Standards Hub details and checklist progress (docId='content')."
     }
   }
 }

@@ -253,7 +253,7 @@ export interface WriteConfirmationPayload {
   onConfirm: () => Promise<void>;
 }
 
-export type WorkspaceView = 'dashboard' | 'redmine' | 'sheets' | 'ailab' | 'users';
+export type WorkspaceView = 'dashboard' | 'redmine' | 'sheets' | 'ailab' | 'standards' | 'docs' | 'users';
 
 export type AiLabRecordKind = 'chat' | 'research' | 'doc' | 'transcript';
 

@@ -36,7 +36,13 @@ async function parseAuthResponse<T>(res: Response): Promise<T> {
     }
   }
   if (!res.ok) {
-    throw new Error(data?.error || `Authentication request failed (${res.status})`);
+    const err = new Error(data?.error || `Authentication request failed (${res.status})`) as Error & {
+      field?: string;
+    };
+    if (typeof data?.field === 'string') {
+      err.field = data.field;
+    }
+    throw err;
   }
   if (!data || typeof data !== 'object') {
     throw new Error('Unexpected authentication response from server.');

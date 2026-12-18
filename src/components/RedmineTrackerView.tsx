@@ -162,6 +162,13 @@ export function RedmineTrackerView({
       return;
     }
 
+    const normalizeUrl = (u: string) => u.trim().toLowerCase().replace(/\/+$/, '');
+    const normalizedInput = normalizeUrl(trimmedUrl);
+    if (safeIssues.some((item) => normalizeUrl(item.url || '') === normalizedInput)) {
+      setFormError('This Redmine URL is already tracked in your list. Edit the existing issue instead of adding a duplicate.');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       await onAddIssue({

@@ -514,6 +514,7 @@ function toPublicUser(user: StoredUserRecord): PublicAppUser {
 
 function validateRegistrationInput(body: Record<string, unknown>): {
   error?: string;
+  field?: 'name' | 'mobile' | 'email' | 'password';
   name?: string;
   email?: string;
   mobile?: string;
@@ -524,20 +525,20 @@ function validateRegistrationInput(body: Record<string, unknown>): {
   const mobile = typeof body.mobile === 'string' ? body.mobile.trim() : '';
   const password = typeof body.password === 'string' ? body.password : '';
 
-  if (name.length < 2 || name.length > 80) {
-    return { error: 'Please enter your full name (2 to 80 characters).' };
-  }
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-  if (!emailRegex.test(email) || email.length > 120) {
-    return { error: 'Please enter a valid email address.' };
+  if (name.length < 2 || name.length > 80 || /[\u0000-\u001F\u007F]/.test(name)) {
+    return { error: 'Please enter your full name (2 to 80 characters).', field: 'name' };
   }
   const mobileAllowedChars = /^[+\d\s()-]{7,24}$/;
   const digitCount = mobile.replace(/\D/g, '').length;
   if (!mobileAllowedChars.test(mobile) || digitCount < 7 || digitCount > 15) {
-    return { error: 'Please enter a valid mobile number (7 to 15 digits).' };
+    return { error: 'Please enter a valid mobile number (7 to 15 digits).', field: 'mobile' };
+  }
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  if (!emailRegex.test(email) || email.length > 120) {
+    return { error: 'Please enter a valid email address.', field: 'email' };
   }
   if (password.length < 8 || password.length > 128) {
-    return { error: 'Password must be between 8 and 128 characters.' };
+    return { error: 'Password must be between 8 and 128 characters.', field: 'password' };
   }
   return { name, email, mobile, password };
 }
@@ -553,7 +554,9 @@ app.post('/api/auth/register', async (req, res) => {
 
     const validated = validateRegistrationInput((req.body || {}) as Record<string, unknown>);
     if (validated.error || !validated.name || !validated.email || !validated.mobile || !validated.password) {
-      return res.status(400).json({ error: validated.error || 'Invalid registration details.' });
+      return res
+        .status(400)
+        .json({ error: validated.error || 'Invalid registration details.', field: validated.field });
     }
 
     const users = await readUsersStore();
@@ -834,15 +837,19 @@ ${JSON.stringify(rows)}
 
 Provide a concise, actionable Senior QA review:
 1. Scores out of 10 (integers 1-10) for Clarity, Readability, and Senior QA Quality.
-2. Specific bugs/gaps in the test cases (copy-paste mismatches, missing or vague test data, ambiguous steps, duplicate IDs, status vs actual result mismatches, missing assertions, Expected Results not written as what the system SHOULD perform, or Actual Results that fail to describe what the system CURRENTLY performs).
-3. Concrete rewritten improvements for the weakest or flawed rows so the tester can copy or learn directly from them. Every rewritten Expected Result MUST be phrased as what the system should perform (e.g., "The system should ...").
+2. Specific bugs/gaps in the test cases:
+   - Blank rows, whitespace-only rows, or partial test cases missing Expected Result.
+   - Very long step blocks (>2,000 chars) that should be split into atomic steps (one action per step).
+   - Missing basic/core coverage across the 20 mandatory categories (Smoke, Positive, Negative, BVA/EP, Format/Special Chars, Duplicate/Idempotency, State/Persistence after F5/Back, Auth/Roles/RBAC, UI/Responsive, Integration/API/Files, API Contracts & BOLA Security, Concurrency/Race Conditions, WCAG 2.2 AA Accessibility, Performance & Core Web Vitals [LCP/INP/CLS], Localization/Timezones, Compatibility/ISO 25010, Reliability/Recovery, Notifications/Deep Links, Data Privacy/CSV Formula Safety, Observability/Logs).
+   - Copy-paste mismatches, vague test data ("enter valid data"), duplicate IDs, status vs actual result mismatches, missing assertions, Expected Results not written as what the system SHOULD perform, or Actual Results that fail to describe what the system CURRENTLY performs.
+3. Concrete rewritten improvements for the weakest or flawed rows so the tester can copy or learn directly from them. Every rewritten Expected Result MUST be phrased as what the system should perform (e.g., "The system should ..."). NEVER invent, guess, or fabricate unverified Actual Results.
 4. 1-2 practical Senior QA learning tips specifically tailored to the patterns observed in these rows.`;
 
     const response = await generateContentWithFallback(ai, {
       contents: prompt,
       config: {
         systemInstruction:
-          'You are a pragmatic, thorough Senior QA Lead. Give specific, concrete feedback grounded strictly in the provided rows. Never fabricate rows that were not provided. Enforce standard QA phrasing: Expected Result must state what the system SHOULD perform; Actual Result must state what the system CURRENTLY performs during execution.',
+          'You are a pragmatic, thorough Senior QA Lead. Give specific, concrete feedback grounded strictly in the provided rows. Never fabricate rows or unverified Actual Results. Enforce standard QA phrasing: Expected Result must state what the system SHOULD perform; Actual Result must state what the system CURRENTLY performs during execution.',
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -947,7 +954,7 @@ Analyze the existing test cases from sheet "${sheetTitle || 'Active Sheet'}" bel
    - Estimate the overall current test coverage percentage (estimatedCoveragePercent, integer 0-100) based on requirement depth, positive/negative balance, boundary/error handling, and UI/permission checks.
    - Provide a concise 1-sentence coverageNote highlighting the primary coverage gap.
 2. Suggest 6 to 10 IMPORTANT MISSING test cases to strengthen coverage.
-Focus on: negative cases, boundary values, role/permission checks, empty/invalid inputs, scheduler/async edge cases, duplicate prevention, and any missing core positive flows.
+Walk through all 20 mandatory QA categories: (1) Smoke & Sanity, (2) Positive Happy Path (including optional fields blank), (3) Negative & Error Handling, (4) Boundary Value Analysis (min-1, min, max, max+1) & Equivalence Partitioning (test invalid partitions individually per ISTQB v4.0), (5) Format & Special Characters (whitespace-only, unicode, <script>, quotes), (6) Duplicate & Idempotency (double-click submit, refresh after POST), (7) State, Persistence & Navigation (F5 reload, Back/Forward, cancel/discard, pagination+filter), (8) Auth, Roles & Security Basics (logged-out deep link, horizontal/vertical access), (9) UI, Responsive & Cross-Browser (mobile 390px, tablet, zoom 200%, empty states), (10) Integration, API & File Handling (4xx/5xx, 0-byte/oversized/corrupt uploads, Zip Slip), (11) API Contracts & Schema Validation (JSON types, mass assignment, strict HTTP codes), (12) Concurrency & Race Conditions (two-tab edits, stale async search responses), (13) Accessibility WCAG 2.2 AA (keyboard-only, focus not obscured 2.4.11, 24×24px target 2.5.8, paste-friendly login 3.3.7, redundant entry 3.3.8), (14) Performance & Core Web Vitals (LCP <= 2.5s, INP <= 200ms, CLS <= 0.1, large lists, slow 3G), (15) Localization & Timezones (UTC vs local, leap year Feb 29, currencies, non-Latin/RTL), (16) Compatibility Matrix ISO 25010 (Chrome/Firefox/Safari WebKit/Edge), (17) Reliability & Recovery (offline mid-submit, retry/rollback), (18) Notifications, Emails & Deep Links (deduplication, signed-out deep link), (19) Data Privacy & Export Safety (no PII/tokens in URL/console, CSV formula neutralization), and (20) Observability & Logging (error correlation IDs, zero console errors/404s).
 Do not duplicate scenarios that are already covered in the sheet.
 Classify every suggested scenario accurately with case_type: either "negative" (error handling, invalid/empty input, boundary failure, unauthorized access, duplicate/concurrency failure) or "positive" (valid workflow, happy path, valid boundary acceptance, valid UI/state confirmation).
 Every expected_result MUST be written as what the system SHOULD perform (e.g., "The system should ...", "An inline validation error should be displayed...").
@@ -1086,7 +1093,7 @@ Procedure: ${procedure || '(none)'}
 Current Test Data: ${currentTestData || '(empty)'}
 Expected Result: ${expectedResult || '(none)'}
 
-Return a clean multi-line test_data string formatted as clear key-value lines or structured bullet inputs (no markdown fences), plus a brief 1-sentence rationale.`;
+Return a clean, boundary-ready multi-line test_data string formatted as clear key-value lines (concrete emails, exact lengths/boundaries, special characters if negative/edge, never vague words like "valid data") with no markdown fences, plus a brief 1-sentence rationale.`;
 
     const response = await generateContentWithFallback(ai, {
       contents: prompt,
@@ -1159,7 +1166,7 @@ app.post('/api/qa/from-user-story', async (req, res) => {
     const areas =
       Array.isArray(coverageAreas) && coverageAreas.length > 0
         ? coverageAreas.join(', ')
-        : 'Basic Functionality, UI Checks, Positive Functional, Negative Validation, Boundary Values, Role & Permissions, Edge & Async Cases';
+        : 'Basic Functionality, UI Checks, Positive Functional, Negative Validation, Boundary Values (BVA/EP), Whitespace & Special Chars, Duplicate & Idempotency, State & Persistence (F5/Back), Role & Permissions (RBAC), API Contracts & BOLA Security, Edge & Async / Concurrency, Accessibility (WCAG 2.2 AA), Performance & Core Web Vitals, Localization & Timezones, Cross-Browser & Responsive, Privacy, Exports & Alerts';
 
     const countDirective = customCount
       ? `Target Number of Test Cases: Generate exactly ${customCount} thorough, non-overlapping test cases.`
@@ -1176,13 +1183,14 @@ Acceptance Criteria / Notes:
 ${acceptanceCriteria?.trim() || '(None provided — infer complete acceptance coverage from the user story)'}
 
 Required Coverage Focus: ${areas}
-- When "Basic Functionality" is included, cover core end-to-end workflows, primary user actions, data persistence, and state transitions.
-- When "UI Checks" is included, include concrete visual/UX verifications (field labels, placeholders, button enabled/disabled states, inline validation messages, loading/empty states, responsive layout, and keyboard/focus usability).
+- Always include core basics across these categories as relevant: Happy Path (required only + optional fields), Negative & Error Handling, Boundary Values (min-1, min, max, max+1) & isolated Equivalence Partitions (ISTQB v4.0), Whitespace & Special Characters (leading/trailing spaces, <script>, quotes, Unicode), Duplicate Submit / Idempotency (double-click, refresh after POST), State & Persistence (hard refresh F5, browser Back button, Cancel/Reset), Auth/Role/BOLA Security checks, Concurrency/Race conditions (two-tab edits, stale async responses), UI/Responsive empty & loading states, API contract status codes (400/401/403/404/429/500), Localization/Timezone edge cases, and Privacy/Export hygiene (no PII in URLs/logs, CSV formula escaping).
+- When "UI Checks" or "Accessibility (WCAG 2.2 AA)" is included, include concrete visual/UX and WCAG 2.2 checks (field labels, aria-invalid/role="alert", visible unobscured focus rings 2.4.11, 24×24px minimum target size 2.5.8, password copy-paste 3.3.7, loading/empty states, mobile 390px layout, and keyboard Tab/Enter usability).
+- When "Performance & Core Web Vitals" is included, verify LCP <= 2.5s, INP <= 200ms, CLS <= 0.1, skeleton stability, slow 3G throttling, and large-list rendering.
 ${countDirective}
 Test ID Format: Sequential IDs starting at "${prefix}${String(startNum).padStart(3, '0')}" (e.g., ${prefix}${String(startNum).padStart(3, '0')}, ${prefix}${String(startNum + 1).padStart(3, '0')}, ...)
 ${existingHeaders?.length ? `Target Sheet Columns: ${existingHeaders.join(', ')}` : ''}
 
-Every test case MUST have clear numbered steps, concrete executable test data (never "valid data" or "enter details"), and an unambiguous expected_result phrased strictly as what the system SHOULD perform (e.g., "The system should ...", "The user should be redirected to ...", "An error message should be displayed...").`;
+Every test case MUST have atomic numbered steps (one action per step), concrete executable test data (never "valid data" or "enter details"), an empty actual_result ("" — never pre-fill execution results), and an unambiguous expected_result phrased strictly as what the system SHOULD perform (e.g., "The system should ...", "The user should be redirected to ...", "An error message should be displayed...").`;
 
     const response = await generateContentWithFallback(ai, {
       contents: prompt,
@@ -1395,7 +1403,7 @@ app.post('/api/qa/from-document', (req, res) => {
     const areas =
       coverageAreas.length > 0
         ? coverageAreas.join(', ')
-        : 'Basic Functionality, UI Checks, Positive Functional, Negative Validation, Boundary Values, Role & Permissions, Edge & Async Cases';
+        : 'Basic Functionality, UI Checks, Positive Functional, Negative Validation, Boundary Values (BVA/EP), Whitespace & Special Chars, Duplicate & Idempotency, State & Persistence (F5/Back), Role & Permissions (RBAC), API Contracts & BOLA Security, Edge & Async / Concurrency, Accessibility (WCAG 2.2 AA), Performance & Core Web Vitals, Localization & Timezones, Cross-Browser & Responsive, Privacy, Exports & Alerts';
 
     const countDirective = customCount
       ? `Target Number of Test Cases: Generate exactly ${customCount} thorough, non-overlapping test cases.`
@@ -2025,6 +2033,12 @@ app.post('/api/qa/analyze-media', (req, res) => {
     if (files.length === 0) {
       return res.status(400).json({ error: 'Attach at least one screenshot, video, or ZIP file to analyze.' });
     }
+    const emptyFile = files.find((f) => !f.size || f.size === 0 || (f.buffer && f.buffer.length === 0));
+    if (emptyFile) {
+      return res.status(400).json({
+        error: `Uploaded file "${emptyFile.originalname}" is empty (0 bytes). Please upload a valid non-empty file.`,
+      });
+    }
 
     const moduleName = typeof req.body?.moduleName === 'string' ? req.body.moduleName.trim() : '';
     const notes = typeof req.body?.notes === 'string' ? req.body.notes.trim() : '';
@@ -2287,7 +2301,7 @@ Perform ALL 4 tasks thoroughly grounded ONLY in what is visible in the attached 
    - Every test_data field must have concrete realistic sample inputs.
    - Every expected_result MUST be phrased strictly as what the system SHOULD perform (e.g., "The system should ...").
    - For actual_result: if the screenshot or video explicitly shows what the system currently performs (such as a visible bug, error banner, or observed flow result), write that observed current behavior concisely (never using "should"); otherwise leave actual_result as an empty string "".
-4. playwrightSpec: Write a complete, clean, runnable Playwright + JavaScript (ESM: \`import { test, expect } from '@playwright/test';\`) test file automating the key checks and test cases from this media. Use resilient Playwright locators (\`getByRole\`, \`getByLabel\`, \`getByPlaceholder\`, \`getByText\`) and clear assertions (\`await expect(...).toBeVisible()\`, etc.).
+4. playwrightSpec: Write a complete, clean, runnable Playwright + JavaScript (ESM: \`import { test, expect } from '@playwright/test';\`) test file automating the key checks and test cases from this media. MUST use resilient user-facing locators (\`getByRole\`, \`getByLabel\`, \`getByPlaceholder\`, \`getByText\`) and web-first auto-waiting assertions (\`await expect(...).toBeVisible()\`, \`toHaveText\`, \`toHaveURL\`). NEVER use \`waitForTimeout\`, hardcoded sleeps, or fragile \`nth-child\` CSS/XPath selectors.
 5. futureScope: 4 to 6 high-value future Playwright + JS automation recommendations tailored specifically to this screen/flow (e.g., Page Object Model extraction, visual regression with \`toHaveScreenshot()\`, API interception via \`page.route()\`, reusable auth \`storageState\`, cross-browser/mobile matrix, CI/CD GitHub Actions pipeline).`;
 
       const response = await generateContentWithFallback(ai, {
@@ -2467,8 +2481,9 @@ Requirements:
 1. Use \`import { test, expect } from '@playwright/test';\` and \`// @ts-check\`.
 2. Group tests inside \`test.describe(...)\` with clear test IDs in test names.
 3. Prefer resilient user-facing locators (\`getByRole\`, \`getByLabel\`, \`getByPlaceholder\`, \`getByText\`) and clear Playwright web-first assertions (\`expect(...).toBeVisible()\`, \`toHaveText\`, \`toHaveURL\`, etc.).
-4. Use concrete values from each test case's \`test_data\`.
-5. Include 4 to 5 concise futureScope recommendations for scaling this Playwright + JS suite (e.g., Page Object Model, CI/CD, Visual Regression, API mocking, Auth state reuse).`;
+4. NEVER use \`waitForTimeout\`, hardcoded sleeps, or fragile \`nth-child\` selectors.
+5. Use concrete values from each test case's \`test_data\`.
+6. Include 4 to 5 concise futureScope recommendations for scaling this Playwright + JS suite (e.g., Page Object Model, CI/CD, Visual Regression, API mocking via \`page.route\`, Auth \`storageState\` reuse).`;
 
     const response = await generateContentWithFallback(ai, {
       contents: prompt,

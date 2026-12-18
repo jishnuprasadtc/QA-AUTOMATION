@@ -29,6 +29,15 @@ import type {
   StagedStoryTestCase,
   StagedSuggestion,
 } from '../types/qa';
+import type {
+  QaHubContentData,
+  SeniorSuggestion,
+  SeniorUpdate,
+  SeniorSuggestionCategory,
+  SeniorSuggestionPriority,
+  SeniorSuggestionStatus,
+  SeniorUpdateType,
+} from '../data/qaStandardsData';
 import { auth, db } from './firebaseAuth';
 import { DEFAULT_ALERT_EMAIL } from './redmineApi';
 
@@ -934,4 +943,244 @@ export async function deleteAiLabRecordInFirestore(
     handleFirestoreError(error, OperationType.DELETE, docPath);
   }
 }
+
+const VALID_SUG_CATEGORIES = new Set<SeniorSuggestionCategory>([
+  'Coverage Gap',
+  'Boundary / BVA',
+  'Steps Clarity',
+  'Expected Result',
+  'Negative Case',
+  'Automation / Locator',
+  'UI / Responsive',
+  'Security',
+]);
+
+const VALID_SUG_STATUSES = new Set<SeniorSuggestionStatus>([
+  'Open',
+  'In Progress',
+  'Resolved',
+]);
+
+const VALID_SUG_PRIORITIES = new Set<SeniorSuggestionPriority>(['High', 'Medium', 'Low']);
+
+const VALID_UPDATE_TYPES = new Set<SeniorUpdateType>([
+  'New Guideline',
+  'Test Case Update',
+  'Release Note',
+  'Blocker / Alert',
+]);
+
+function sanitizeSeniorSuggestions(raw: unknown): SeniorSuggestion[] {
+  if (!Array.isArray(raw)) return [];
+  const nowIso = new Date().toISOString();
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .slice(0, 100)
+    .map((item, idx) => ({
+      id: clampString(item.id, 80, `sug-${Date.now()}-${idx}`) || `sug-${idx}`,
+      testCaseRef: clampString(item.testCaseRef, 80, 'General') || 'General',
+      reviewerName: clampString(item.reviewerName, 80, 'Senior QA Lead') || 'Senior QA Lead',
+      category: VALID_SUG_CATEGORIES.has(item.category as SeniorSuggestionCategory)
+        ? (item.category as SeniorSuggestionCategory)
+        : 'Coverage Gap',
+      priority: VALID_SUG_PRIORITIES.has(item.priority as SeniorSuggestionPriority)
+        ? (item.priority as SeniorSuggestionPriority)
+        : 'Medium',
+      suggestion: clampString(item.suggestion, 2000, ''),
+      status: VALID_SUG_STATUSES.has(item.status as SeniorSuggestionStatus)
+        ? (item.status as SeniorSuggestionStatus)
+        : 'Open',
+      resolutionNote: clampString(item.resolutionNote, 1500, ''),
+      createdAt: clampString(item.createdAt, 64, nowIso) || nowIso,
+      updatedAt: clampString(item.updatedAt, 64, nowIso) || nowIso,
+    }));
+}
+
+function sanitizeSeniorUpdates(raw: unknown): SeniorUpdate[] {
+  if (!Array.isArray(raw)) return [];
+  const nowIso = new Date().toISOString();
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .slice(0, 50)
+    .map((item, idx) => ({
+      id: clampString(item.id, 80, `upd-${Date.now()}-${idx}`) || `upd-${idx}`,
+      title: clampString(item.title, 160, 'QA Update') || 'QA Update',
+      type: VALID_UPDATE_TYPES.has(item.type as SeniorUpdateType)
+        ? (item.type as SeniorUpdateType)
+        : 'New Guideline',
+      body: clampString(item.body, 3000, ''),
+      author: clampString(item.author, 80, 'Senior QA Lead') || 'Senior QA Lead',
+      pinned: Boolean(item.pinned),
+      createdAt: clampString(item.createdAt, 64, nowIso) || nowIso,
+      updatedAt: clampString(item.updatedAt, 64, nowIso) || nowIso,
+    }));
+}
+
+function sanitizeQaHubPayload(data: QaHubContentData) {
+  return {
+    coverageMatrix: (data.coverageMatrix || []).slice(0, 40).map((r, i) => ({
+      id: typeof r.id === 'number' && Number.isFinite(r.id) ? Math.round(r.id) : i + 1,
+      category: clampString(r.category, 120, 'Category'),
+      coreScenarios: clampString(r.coreScenarios, 1000, ''),
+      missedExamples: clampString(r.missedExamples, 1000, ''),
+    })),
+    atomicSchema: (data.atomicSchema || []).slice(0, 40).map((a) => ({
+      field: clampString(a.field, 120, 'Field'),
+      rule: clampString(a.rule, 800, ''),
+    })),
+    rtmRows: (data.rtmRows || []).slice(0, 150).map((r, i) => ({
+      id: clampString(r.id, 80, `rtm-${i}`),
+      reqId: clampString(r.reqId, 60, `REQ-${i + 1}`),
+      requirement: clampString(r.requirement, 600, ''),
+      happyIds: clampString(r.happyIds, 300, ''),
+      negativeIds: clampString(r.negativeIds, 300, ''),
+      boundaryIds: clampString(r.boundaryIds, 300, ''),
+    })),
+    moduleChecklists: (data.moduleChecklists || []).slice(0, 30).map((m, mi) => ({
+      id: clampString(m.id, 80, `mod-${mi}`),
+      module: clampString(m.module, 120, 'Module'),
+      summary: clampString(m.summary, 400, ''),
+      items: (m.items || []).slice(0, 50).map((it, ii) => ({
+        id: clampString(it.id, 80, `chk-${mi}-${ii}`),
+        label: clampString(it.label, 400, ''),
+        type:
+          it.type === 'positive' ||
+          it.type === 'negative' ||
+          it.type === 'boundary' ||
+          it.type === 'state' ||
+          it.type === 'security' ||
+          it.type === 'ui'
+            ? it.type
+            : 'positive',
+      })),
+    })),
+    goodVsBad: (data.goodVsBad || []).slice(0, 40).map((ex, i) => ({
+      id: clampString(ex.id, 80, `ex-${i}`),
+      topic: clampString(ex.topic, 160, 'Example'),
+      bad: {
+        title: clampString(ex.bad?.title, 200, ''),
+        steps: clampString(ex.bad?.steps, 600, ''),
+        testData: clampString(ex.bad?.testData, 400, ''),
+        expected: clampString(ex.bad?.expected, 500, ''),
+        actual: clampString(ex.bad?.actual, 500, ''),
+        flaw: clampString(ex.bad?.flaw, 600, ''),
+      },
+      good: {
+        testId: clampString(ex.good?.testId, 64, 'TC-001'),
+        title: clampString(ex.good?.title, 240, ''),
+        preconditions: clampString(ex.good?.preconditions, 400, ''),
+        steps: (ex.good?.steps || []).slice(0, 20).map((s) => clampString(s, 400, '')),
+        testData: clampString(ex.good?.testData, 500, ''),
+        expected: clampString(ex.good?.expected, 800, ''),
+        actual: clampString(ex.good?.actual, 400, ''),
+        priority: clampString(ex.good?.priority, 20, 'P2'),
+        severity: clampString(ex.good?.severity, 30, 'Medium'),
+      },
+    })),
+    severityGuide: (data.severityGuide || []).slice(0, 25).map((s) => ({
+      level: clampString(s.level, 80, 'P2 / Medium'),
+      example: clampString(s.example, 600, ''),
+    })),
+    designTechniques: (data.designTechniques || []).slice(0, 25).map((t) => ({
+      name: clampString(t.name, 120, 'Technique'),
+      when: clampString(t.when, 500, ''),
+      example: clampString(t.example, 600, ''),
+    })),
+    playwrightChecklist: (data.playwrightChecklist || [])
+      .slice(0, 40)
+      .map((line) => clampString(line, 400, ''))
+      .filter(Boolean),
+    a11yBasics: (data.a11yBasics || []).slice(0, 30).map((a) => ({
+      title: clampString(a.title, 120, 'Check'),
+      detail: clampString(a.detail, 600, ''),
+    })),
+    playwrightSnippets: (data.playwrightSnippets || []).slice(0, 30).map((sn, i) => ({
+      id: clampString(sn.id, 80, `pw-${i}`),
+      title: clampString(sn.title, 160, 'Snippet'),
+      summary: clampString(sn.summary, 400, ''),
+      pythonCode: typeof sn.pythonCode === 'string' ? sn.pythonCode.slice(0, 6000) : '',
+      tsCode: typeof sn.tsCode === 'string' ? sn.tsCode.slice(0, 6000) : '',
+    })),
+    preReviewItems: (data.preReviewItems || []).slice(0, 40).map((p, i) => ({
+      id: clampString(p.id, 80, `pr-${i}`),
+      category: clampString(p.category, 80, 'Check'),
+      text: clampString(p.text, 500, ''),
+    })),
+    checkedModuleIds: (data.checkedModuleIds || [])
+      .slice(0, 300)
+      .map((id) => clampString(id, 80, ''))
+      .filter(Boolean),
+    checkedPreIds: (data.checkedPreIds || [])
+      .slice(0, 40)
+      .map((id) => clampString(id, 80, ''))
+      .filter(Boolean),
+    seniorSuggestions: sanitizeSeniorSuggestions(data.seniorSuggestions),
+    seniorUpdates: sanitizeSeniorUpdates(data.seniorUpdates),
+  };
+}
+
+export async function loadQaHubFromFirestore(
+  uid: string
+): Promise<QaHubContentData | null> {
+  const userId = sanitizeDocId(uid, 'user');
+  const docPath = `users/${userId}/qaHub/content`;
+  try {
+    const snap = await getDoc(doc(requireDb(), 'users', userId, 'qaHub', 'content'));
+    if (!snap.exists()) return null;
+    const raw = snap.data();
+    return sanitizeQaHubPayload(raw as QaHubContentData);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, docPath);
+  }
+}
+
+export async function saveQaHubInFirestore(
+  uid: string,
+  data: QaHubContentData
+): Promise<void> {
+  const userId = sanitizeDocId(uid, 'user');
+  const docPath = `users/${userId}/qaHub/content`;
+  const ref = doc(requireDb(), 'users', userId, 'qaHub', 'content');
+  const payload = sanitizeQaHubPayload(data);
+
+  try {
+    await ensureParentUserProfile(userId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        ownerId: userId,
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export async function updateQaHubSeniorReviewInFirestore(
+  targetUid: string,
+  seniorSuggestions: SeniorSuggestion[],
+  seniorUpdates: SeniorUpdate[]
+): Promise<void> {
+  const userId = sanitizeDocId(targetUid, 'user');
+  const docPath = `users/${userId}/qaHub/content`;
+  const ref = doc(requireDb(), 'users', userId, 'qaHub', 'content');
+  try {
+    await updateDoc(ref, {
+      seniorSuggestions: sanitizeSeniorSuggestions(seniorSuggestions),
+      seniorUpdates: sanitizeSeniorUpdates(seniorUpdates),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+  }
+}
+
 

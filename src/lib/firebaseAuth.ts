@@ -1,12 +1,18 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
+import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
   signInWithPopup,
   GoogleAuthProvider,
   onAuthStateChanged,
+  type Auth,
   type User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 
 interface FirebaseRuntimeConfig {
   apiKey?: string;
@@ -36,24 +42,35 @@ function cleanEnvValue(value: unknown): string {
   return trimmed;
 }
 
-const envApiKey = cleanEnvValue(import.meta.env.VITE_FIREBASE_API_KEY);
-const envAppId = cleanEnvValue(import.meta.env.VITE_FIREBASE_APP_ID);
+const runtimeInjected: FirebaseRuntimeConfig =
+  typeof window !== 'undefined' && (window as any).__FIREBASE_CONFIG__
+    ? ((window as any).__FIREBASE_CONFIG__ as FirebaseRuntimeConfig)
+    : {};
+
+const envApiKey =
+  cleanEnvValue(runtimeInjected.apiKey) || cleanEnvValue(import.meta.env.VITE_FIREBASE_API_KEY);
+const envAppId =
+  cleanEnvValue(runtimeInjected.appId) || cleanEnvValue(import.meta.env.VITE_FIREBASE_APP_ID);
 
 const firebaseConfig: FirebaseRuntimeConfig = {
   apiKey: envApiKey || localConfig.apiKey || '',
   authDomain:
+    cleanEnvValue(runtimeInjected.authDomain) ||
     cleanEnvValue(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN) ||
     localConfig.authDomain ||
     'gen-lang-client-0713542187.firebaseapp.com',
   projectId:
+    cleanEnvValue(runtimeInjected.projectId) ||
     cleanEnvValue(import.meta.env.VITE_FIREBASE_PROJECT_ID) ||
     localConfig.projectId ||
     'gen-lang-client-0713542187',
   storageBucket:
+    cleanEnvValue(runtimeInjected.storageBucket) ||
     cleanEnvValue(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET) ||
     localConfig.storageBucket ||
     'gen-lang-client-0713542187.firebasestorage.app',
   messagingSenderId:
+    cleanEnvValue(runtimeInjected.messagingSenderId) ||
     cleanEnvValue(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID) ||
     localConfig.messagingSenderId ||
     '98941214961',
@@ -63,6 +80,7 @@ const firebaseConfig: FirebaseRuntimeConfig = {
     '1:98941214961:web:0edfd9a94cdb77dd590950',
   measurementId: localConfig.measurementId || '',
   firestoreDatabaseId:
+    cleanEnvValue(runtimeInjected.firestoreDatabaseId) ||
     cleanEnvValue(import.meta.env.VITE_FIREBASE_DATABASE_ID) ||
     localConfig.firestoreDatabaseId ||
     'ai-studio-qaaimentor-2bb091bc-9c81-4058-8698-c18b66327c49',
@@ -74,15 +92,32 @@ export const SCOPES = [
 ];
 
 export const PREFERRED_LOGIN_HINT = 'jishnu@linways.com';
+export const isFirebaseConfigured = Boolean(firebaseConfig.apiKey);
 
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-export const auth = getAuth(app);
-export const db = firebaseConfig.firestoreDatabaseId
-  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-  : getFirestore(app);
+let app: FirebaseApp | null = null;
+let authInstance: Auth | null = null;
+let dbInstance: Firestore | null = null;
+
+if (isFirebaseConfigured) {
+  try {
+    app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+    authInstance = getAuth(app);
+    dbInstance = firebaseConfig.firestoreDatabaseId
+      ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+      : getFirestore(app);
+  } catch (err) {
+    console.warn('Firebase initialization skipped:', err);
+    authInstance = null;
+    dbInstance = null;
+  }
+}
+
+export const auth: Auth | null = authInstance;
+export const db: Firestore | null = dbInstance;
 
 // Validate Firestore connectivity on startup
 async function testConnection(): Promise<void> {
+  if (!db) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -96,6 +131,10 @@ void testConnection();
 export function subscribeFirebaseAuthState(
   onChange: (user: User | null) => void
 ): () => void {
+  if (!auth) {
+    queueMicrotask(() => onChange(null));
+    return () => {};
+  }
   return onAuthStateChanged(auth, (user) => {
     onChange(user);
   });
@@ -115,7 +154,7 @@ function createGoogleProvider(
   const params: Record<string, string> = {};
   if (includeWorkspaceScopes) {
     params.include_granted_scopes = 'true';
-    const currentEmail = auth.currentUser?.email;
+    const currentEmail = auth?.currentUser?.email;
     if (forceConsent) {
       params.prompt = 'consent';
     } else if (!currentEmail) {
@@ -145,6 +184,11 @@ export const initAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) => {
+  if (!auth) {
+    cachedAccessToken = null;
+    queueMicrotask(() => onAuthFailure?.());
+    return () => {};
+  }
   return onAuthStateChanged(auth, (user: User | null) => {
     if (user) {
       if (cachedAccessToken) {
@@ -165,6 +209,11 @@ export const googleSignIn = async (
   includeWorkspaceScopes = false,
   forceConsent = false
 ): Promise<{ user: User; accessToken: string | null }> => {
+  if (!auth) {
+    throw new Error(
+      'Google Sign-In requires VITE_FIREBASE_API_KEY in your hosting Environment Variables. You can still sign in with Email & Password below.'
+    );
+  }
   try {
     isSigningIn = true;
     const provider = createGoogleProvider(useLoginHint, includeWorkspaceScopes, forceConsent);
@@ -189,5 +238,7 @@ export const clearAccessToken = (): void => {
 
 export const logout = async (): Promise<void> => {
   cachedAccessToken = null;
-  await auth.signOut();
+  if (auth) {
+    await auth.signOut();
+  }
 };

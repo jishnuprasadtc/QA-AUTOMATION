@@ -12,6 +12,7 @@ import {
   Timestamp,
   updateDoc,
   where,
+  type Firestore,
 } from 'firebase/firestore';
 import type {
   AiLabRecord,
@@ -57,6 +58,13 @@ export interface FirestoreErrorInfo {
   };
 }
 
+function requireDb(): Firestore {
+  if (!db) {
+    throw new Error('Firestore is not initialized (missing Firebase API key).');
+  }
+  return db;
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -65,13 +73,13 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: auth?.currentUser?.uid,
+      email: auth?.currentUser?.email,
+      emailVerified: auth?.currentUser?.emailVerified,
+      isAnonymous: auth?.currentUser?.isAnonymous,
+      tenantId: auth?.currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        auth?.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -137,7 +145,7 @@ export const ADMIN_EMAIL = 'tcjishnuprasad@gmail.com';
 export async function loadAllUsersFromFirestore(): Promise<FirestoreUserTableRow[]> {
   const colPath = 'users';
   try {
-    const q = query(collection(db, 'users'), limit(100));
+    const q = query(collection(requireDb(), 'users'), limit(100));
     const snap = await getDocs(q);
     const nowIso = new Date().toISOString();
     const rows: FirestoreUserTableRow[] = snap.docs.map((docSnap) => {
@@ -169,7 +177,7 @@ const ensuredProfileUids = new Set<string>();
 async function ensureParentUserProfile(uid: string): Promise<void> {
   const userId = sanitizeDocId(uid, 'user');
   if (ensuredProfileUids.has(userId)) return;
-  const current = auth.currentUser;
+  const current = auth?.currentUser;
   if (!current || current.uid !== userId || !current.emailVerified) return;
   await syncUserProfileInFirestore(current);
 }
@@ -181,7 +189,7 @@ export async function syncUserProfileInFirestore(
   if (!user?.uid || !user.email || !user.emailVerified) return null;
   const userId = sanitizeDocId(user.uid, 'user');
   const docPath = `users/${userId}`;
-  const ref = doc(db, 'users', userId);
+  const ref = doc(requireDb(), 'users', userId);
 
   try {
     const snap = await getDoc(ref);
@@ -246,7 +254,7 @@ export async function updateAlertSettingsInFirestore(
 ): Promise<void> {
   const userId = sanitizeDocId(uid, 'user');
   const docPath = `users/${userId}`;
-  const ref = doc(db, 'users', userId);
+  const ref = doc(requireDb(), 'users', userId);
   try {
     await ensureParentUserProfile(userId);
     const updatePayload: Record<string, unknown> = {
@@ -272,7 +280,7 @@ export async function loadRedmineIssuesFromFirestore(uid: string): Promise<Redmi
   const colPath = `users/${userId}/redmineIssues`;
   try {
     const q = query(
-      collection(db, 'users', userId, 'redmineIssues'),
+      collection(requireDb(), 'users', userId, 'redmineIssues'),
       where('ownerId', '==', userId),
       limit(100)
     );
@@ -321,7 +329,7 @@ export async function upsertRedmineIssueInFirestore(
   const userId = sanitizeDocId(uid, 'user');
   const issueId = sanitizeDocId(issue.id, 'rm');
   const docPath = `users/${userId}/redmineIssues/${issueId}`;
-  const ref = doc(db, 'users', userId, 'redmineIssues', issueId);
+  const ref = doc(requireDb(), 'users', userId, 'redmineIssues', issueId);
   const safeUrl = clampString(issue.url, 1000);
   if (!VALID_HTTP_URL_RE.test(safeUrl)) return;
 
@@ -378,7 +386,7 @@ export async function deleteRedmineIssueInFirestore(
   const issueId = sanitizeDocId(issueIdRaw, 'rm');
   const docPath = `users/${userId}/redmineIssues/${issueId}`;
   try {
-    await deleteDoc(doc(db, 'users', userId, 'redmineIssues', issueId));
+    await deleteDoc(doc(requireDb(), 'users', userId, 'redmineIssues', issueId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
   }
@@ -391,7 +399,7 @@ export async function loadMediaUploadsFromFirestore(
   const colPath = `users/${userId}/mediaUploads`;
   try {
     const q = query(
-      collection(db, 'users', userId, 'mediaUploads'),
+      collection(requireDb(), 'users', userId, 'mediaUploads'),
       where('ownerId', '==', userId),
       limit(20)
     );
@@ -487,7 +495,7 @@ export async function saveMediaUploadInFirestore(
   const userId = sanitizeDocId(uid, 'user');
   const uploadId = sanitizeDocId(entry.id, 'upload');
   const docPath = `users/${userId}/mediaUploads/${uploadId}`;
-  const ref = doc(db, 'users', userId, 'mediaUploads', uploadId);
+  const ref = doc(requireDb(), 'users', userId, 'mediaUploads', uploadId);
 
   const safeFiles = (entry.files || []).slice(0, 20).map((f) => ({
     name: clampString(f.name, 200, 'file'),
@@ -565,7 +573,7 @@ export async function deleteMediaUploadInFirestore(
   const uploadId = sanitizeDocId(uploadIdRaw, 'upload');
   const docPath = `users/${userId}/mediaUploads/${uploadId}`;
   try {
-    await deleteDoc(doc(db, 'users', userId, 'mediaUploads', uploadId));
+    await deleteDoc(doc(requireDb(), 'users', userId, 'mediaUploads', uploadId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
   }
@@ -596,7 +604,7 @@ export async function loadWorkspacePrefsFromFirestore(
   const userId = sanitizeDocId(uid, 'user');
   const docPath = `users/${userId}/workspace/state`;
   try {
-    const snap = await getDoc(doc(db, 'users', userId, 'workspace', 'state'));
+    const snap = await getDoc(doc(requireDb(), 'users', userId, 'workspace', 'state'));
     if (!snap.exists()) return null;
     const data = snap.data();
     const workspaceView =
@@ -625,7 +633,7 @@ export async function saveWorkspacePrefsInFirestore(
 ): Promise<void> {
   const userId = sanitizeDocId(uid, 'user');
   const docPath = `users/${userId}/workspace/state`;
-  const ref = doc(db, 'users', userId, 'workspace', 'state');
+  const ref = doc(requireDb(), 'users', userId, 'workspace', 'state');
 
   const safeView =
     prefs.workspaceView === 'redmine' ||
@@ -698,7 +706,7 @@ export async function loadSavedTestWorkFromFirestore(
   const userId = sanitizeDocId(uid, 'user');
   const docPath = `users/${userId}/savedTestWork/current`;
   try {
-    const snap = await getDoc(doc(db, 'users', userId, 'savedTestWork', 'current'));
+    const snap = await getDoc(doc(requireDb(), 'users', userId, 'savedTestWork', 'current'));
     if (!snap.exists()) return null;
     const data = snap.data();
 
@@ -766,7 +774,7 @@ export async function saveSavedTestWorkInFirestore(
 ): Promise<void> {
   const userId = sanitizeDocId(uid, 'user');
   const docPath = `users/${userId}/savedTestWork/current`;
-  const ref = doc(db, 'users', userId, 'savedTestWork', 'current');
+  const ref = doc(requireDb(), 'users', userId, 'savedTestWork', 'current');
 
   const safeStoryCases = (work.storyCases || []).slice(0, 200).map((tc, idx) => ({
     localId: clampString(tc?.localId, 80, `story-${idx}`),
@@ -832,7 +840,7 @@ export async function loadAiLabRecordsFromFirestore(uid: string): Promise<AiLabR
   const colPath = `users/${userId}/aiLabRecords`;
   try {
     const q = query(
-      collection(db, 'users', userId, 'aiLabRecords'),
+      collection(requireDb(), 'users', userId, 'aiLabRecords'),
       where('ownerId', '==', userId),
       limit(40)
     );
@@ -873,7 +881,7 @@ export async function saveAiLabRecordInFirestore(
   const userId = sanitizeDocId(uid, 'user');
   const recordId = sanitizeDocId(record.id, 'ailab');
   const docPath = `users/${userId}/aiLabRecords/${recordId}`;
-  const ref = doc(db, 'users', userId, 'aiLabRecords', recordId);
+  const ref = doc(requireDb(), 'users', userId, 'aiLabRecords', recordId);
 
   const kind: AiLabRecordKind = VALID_AI_LAB_KINDS.has(record.kind) ? record.kind : 'chat';
   const safeTitle = clampString(record.title, 200, 'Saved AI Session') || 'Saved AI Session';
@@ -921,7 +929,7 @@ export async function deleteAiLabRecordInFirestore(
   const recordId = sanitizeDocId(recordIdRaw, 'ailab');
   const docPath = `users/${userId}/aiLabRecords/${recordId}`;
   try {
-    await deleteDoc(doc(db, 'users', userId, 'aiLabRecords', recordId));
+    await deleteDoc(doc(requireDb(), 'users', userId, 'aiLabRecords', recordId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
   }

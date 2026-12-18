@@ -1082,7 +1082,10 @@ export function attachLiveWebSockets(httpServer: http.Server) {
         });
         return;
       }
-      // Leave unhandled upgrades alone or destroy cleanly
+      const wsProtocol = request.headers['sec-websocket-protocol'];
+      if (wsProtocol === 'vite-hmr' || wsProtocol === 'vite-ping') {
+        return;
+      }
       socket.destroy();
     } catch {
       socket.destroy();

@@ -4239,9 +4239,35 @@ async function startServer() {
 
   if (isProd) {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    const indexHtmlPath = path.join(distDir, 'index.html');
+    app.use(express.static(distDir, { index: false }));
+    app.get('*', async (_req, res) => {
+      try {
+        const cleanEnv = (val?: string) => {
+          const t = (val || '').trim();
+          return !t || /^#+$/.test(t) || t.startsWith('YOUR_') ? '' : t;
+        };
+        const runtimeFirebase = {
+          apiKey:
+            cleanEnv(process.env.VITE_FIREBASE_API_KEY) ||
+            cleanEnv(process.env.FIREBASE_API_KEY),
+          authDomain: cleanEnv(process.env.VITE_FIREBASE_AUTH_DOMAIN),
+          projectId: cleanEnv(process.env.VITE_FIREBASE_PROJECT_ID),
+          storageBucket: cleanEnv(process.env.VITE_FIREBASE_STORAGE_BUCKET),
+          messagingSenderId: cleanEnv(process.env.VITE_FIREBASE_MESSAGING_SENDER_ID),
+          appId: cleanEnv(process.env.VITE_FIREBASE_APP_ID),
+          firestoreDatabaseId: cleanEnv(process.env.VITE_FIREBASE_DATABASE_ID),
+        };
+        const rawHtml = await fs.readFile(indexHtmlPath, 'utf-8');
+        const safeJson = JSON.stringify(runtimeFirebase).replace(/</g, '\\u003c');
+        const injectedHtml = rawHtml.replace(
+          '</head>',
+          `<script>window.__FIREBASE_CONFIG__=${safeJson};</script></head>`
+        );
+        return res.type('html').send(injectedHtml);
+      } catch {
+        return res.sendFile(indexHtmlPath);
+      }
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
@@ -4250,6 +4276,9 @@ async function startServer() {
         middlewareMode: true,
         allowedHosts: true,
         hmr: false,
+        ws: {
+          server: httpServer,
+        },
       },
       appType: 'spa',
     });

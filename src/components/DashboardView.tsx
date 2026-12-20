@@ -4,6 +4,7 @@ import {
   BellRing,
   Check,
   CheckCircle2,
+  ClipboardList,
   Clock,
   ExternalLink,
   Flame,
@@ -19,6 +20,7 @@ import type {
   RedmineIssue,
   SavedMediaUploadEntry,
   SpreadsheetMeta,
+  TestSuiteDashboardSummary,
 } from '../types/qa';
 import { getCellByRole } from '../lib/columnMapping';
 
@@ -50,6 +52,8 @@ interface DashboardViewProps {
   savedDevCaseCount?: number;
   onOpenSavedMedia?: (entry: SavedMediaUploadEntry) => void;
   onOpenMentorTab?: (tab: MentorTab) => void;
+  testSuiteSummary?: TestSuiteDashboardSummary | null;
+  onOpenTestSuites?: () => void;
 }
 
 function formatRelativeTime(iso: string | null): string {
@@ -86,6 +90,8 @@ export function DashboardView({
   savedDevCaseCount = 0,
   onOpenSavedMedia,
   onOpenMentorTab,
+  testSuiteSummary = null,
+  onOpenTestSuites,
 }: DashboardViewProps) {
   const [editingEmail, setEditingEmail] = useState(false);
   const [draftEmail, setDraftEmail] = useState(alertEmail);
@@ -615,6 +621,76 @@ export function DashboardView({
                 )}
               </div>
             </div>
+
+            {/* Built-in Test Suites & Release Readiness Card */}
+            {onOpenTestSuites && (
+              <div className="bg-white border border-stone-200 rounded-xl p-5 space-y-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#3730A3]">
+                    <ClipboardList className="w-4 h-4" />
+                    <span>Test Suites &amp; Runs</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenTestSuites}
+                    className="text-xs font-medium text-[#3730A3] hover:underline cursor-pointer"
+                  >
+                    Open Runner
+                  </button>
+                </div>
+
+                {testSuiteSummary && (testSuiteSummary.suiteCount > 0 || testSuiteSummary.openDefectCount > 0) ? (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 gap-2.5 text-xs">
+                      <div className="p-2.5 rounded-lg bg-[#FAFAF9] border border-stone-200">
+                        <div className="text-zinc-500">Latest Pass Rate</div>
+                        <div className="font-mono text-lg font-semibold tabular-nums text-[#10B981] mt-0.5">
+                          {testSuiteSummary.latestPassRate !== null
+                            ? `${testSuiteSummary.latestPassRate}%`
+                            : '—'}
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-[#FAFAF9] border border-stone-200">
+                        <div className="text-zinc-500">Open Defects</div>
+                        <div className="font-mono text-lg font-semibold tabular-nums text-[#DC2626] mt-0.5">
+                          {testSuiteSummary.openDefectCount}
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-[#FAFAF9] border border-stone-200">
+                        <div className="text-zinc-500">Suites / Runs</div>
+                        <div className="font-mono text-lg font-semibold tabular-nums text-[#18181B] mt-0.5">
+                          {testSuiteSummary.suiteCount} / {testSuiteSummary.runCount}
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-[#FAFAF9] border border-stone-200">
+                        <div className="text-zinc-500">Pending Sign-Off</div>
+                        <div className="font-mono text-lg font-semibold tabular-nums text-[#D97706] mt-0.5">
+                          {testSuiteSummary.pendingSignOffCount}
+                        </div>
+                      </div>
+                    </div>
+                    {testSuiteSummary.latestRunName && (
+                      <p className="text-[11px] text-zinc-500 truncate">
+                        Latest run: <span className="text-zinc-700 font-medium">{testSuiteSummary.latestRunName}</span>
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <p className="text-xs text-zinc-600 leading-relaxed">
+                      Create built-in test suites, import CSV or Excel cases, execute Pass/Fail/Blocked runs, and track defects with Redmine links.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={onOpenTestSuites}
+                      className="w-full px-3.5 py-2 text-xs font-semibold text-white bg-[#3730A3] rounded-lg hover:bg-[#312E81] transition-colors cursor-pointer"
+                    >
+                      Open Test Suites &amp; Runner
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Linked Google Sheet QA Summary */}
             <div className="bg-white border border-stone-200 rounded-xl p-5 space-y-3.5">

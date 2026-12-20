@@ -3,6 +3,7 @@ import {
   BookOpen,
   Bot,
   ClipboardCheck,
+  ClipboardList,
   Clapperboard,
   FileCode2,
   LayoutDashboard,
@@ -104,6 +105,17 @@ export function AppSidebar({
             <span className="inline-flex items-center gap-2.5 min-w-0">
               <LayoutDashboard className="w-4 h-4 shrink-0" />
               <span className="truncate">Dashboard</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSelect({ view: 'testsuites' })}
+            className={navItemClass(workspaceView === 'testsuites')}
+          >
+            <span className="inline-flex items-center gap-2.5 min-w-0">
+              <ClipboardList className="w-4 h-4 shrink-0" />
+              <span className="truncate">Test Suites &amp; Runs</span>
             </span>
           </button>
 

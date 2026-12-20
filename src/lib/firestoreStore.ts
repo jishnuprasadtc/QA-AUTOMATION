@@ -104,7 +104,7 @@ const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const VALID_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const VALID_HTTP_URL_RE = /^https?:\/\/.+$/;
 
-function sanitizeDocId(raw: string, fallbackPrefix: string): string {
+export function sanitizeDocId(raw: string, fallbackPrefix: string): string {
   const cleaned = String(raw || '')
     .trim()
     .replace(/[^a-zA-Z0-9_-]+/g, '-')
@@ -115,7 +115,7 @@ function sanitizeDocId(raw: string, fallbackPrefix: string): string {
   return `${fallbackPrefix}-${Date.now()}`;
 }
 
-function clampString(raw: unknown, maxLength: number, fallback = ''): string {
+export function clampString(raw: unknown, maxLength: number, fallback = ''): string {
   const value = typeof raw === 'string' ? raw.trim() : fallback;
   return value.slice(0, maxLength);
 }
@@ -125,7 +125,7 @@ function sanitizeEmail(raw: unknown, fallback: string): string {
   return VALID_EMAIL_RE.test(cleaned) ? cleaned : fallback;
 }
 
-function timestampToIso(value: unknown, fallback: string): string {
+export function timestampToIso(value: unknown, fallback: string): string {
   if (value instanceof Timestamp) {
     return value.toDate().toISOString();
   }
@@ -183,7 +183,7 @@ export async function loadAllUsersFromFirestore(): Promise<FirestoreUserTableRow
 
 const ensuredProfileUids = new Set<string>();
 
-async function ensureParentUserProfile(uid: string): Promise<void> {
+export async function ensureParentUserProfile(uid: string): Promise<void> {
   const userId = sanitizeDocId(uid, 'user');
   if (ensuredProfileUids.has(userId)) return;
   const current = auth?.currentUser;

@@ -548,6 +548,94 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "TestSuiteRecord": {
+      "title": "TestSuiteRecord",
+      "description": "Per-user manual test suite containing atomic test cases, release metadata, and Senior QA sign-off/comments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "module": { "type": "string", "maxLength": 120 },
+        "releaseTag": { "type": "string", "maxLength": 60 },
+        "environment": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 1500 },
+        "cases": { "type": "array", "description": "Atomic test cases in the suite (max 150)." },
+        "signOffStatus": { "type": "string", "enum": ["pending", "approved", "changes_requested"] },
+        "seniorComments": { "type": "array", "description": "Timestamped Senior QA review comments (max 50)." },
+        "reviewedBy": { "type": "string", "maxLength": 160 },
+        "reviewedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "ownerId", "name", "module", "releaseTag", "environment",
+        "description", "cases", "signOffStatus", "seniorComments",
+        "reviewedBy", "reviewedAt", "createdAt", "updatedAt"
+      ]
+    },
+    "TestRunRecord": {
+      "title": "TestRunRecord",
+      "description": "Per-user test suite execution run capturing Pass/Fail/Blocked/Skipped results, evidence notes/links, and summary pass rate.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "suiteId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "suiteName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "releaseTag": { "type": "string", "maxLength": 60 },
+        "environment": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["in_progress", "completed"] },
+        "testerName": { "type": "string", "maxLength": 120 },
+        "results": { "type": "array", "description": "Per-case execution results (max 150)." },
+        "summaryPass": { "type": "integer" },
+        "summaryFail": { "type": "integer" },
+        "summaryBlocked": { "type": "integer" },
+        "summarySkipped": { "type": "integer" },
+        "summaryNotRun": { "type": "integer" },
+        "passRate": { "type": "integer" },
+        "startedAt": { "type": "string", "maxLength": 64 },
+        "completedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "ownerId", "suiteId", "suiteName", "releaseTag", "environment",
+        "status", "testerName", "results", "summaryPass", "summaryFail",
+        "summaryBlocked", "summarySkipped", "summaryNotRun", "passRate",
+        "startedAt", "completedAt", "createdAt", "updatedAt"
+      ]
+    },
+    "DefectRecord": {
+      "title": "DefectRecord",
+      "description": "Per-user defect logged from failed test executions with optional Redmine link and evidence.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "suiteId": { "type": "string", "maxLength": 128 },
+        "runId": { "type": "string", "maxLength": 128 },
+        "testCaseId": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "severity": { "type": "string", "enum": ["Critical", "High", "Medium", "Low"] },
+        "priority": { "type": "string", "enum": ["P1", "P2", "P3"] },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved", "closed"] },
+        "stepsToReproduce": { "type": "string", "maxLength": 4000 },
+        "expectedResult": { "type": "string", "maxLength": 1500 },
+        "actualResult": { "type": "string", "maxLength": 1500 },
+        "evidenceNote": { "type": "string", "maxLength": 1000 },
+        "evidenceUrl": { "type": "string", "maxLength": 1000 },
+        "redmineUrl": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "ownerId", "suiteId", "runId", "testCaseId", "title",
+        "severity", "priority", "status", "stepsToReproduce",
+        "expectedResult", "actualResult", "evidenceNote", "evidenceUrl",
+        "redmineUrl", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -578,6 +666,18 @@
     "/users/{userId}/qaHub/{docId}": {
       "schema": { "$ref": "#/entities/QaHubContent" },
       "description": "Per-user customizable QA Standards Hub details and checklist progress (docId='content')."
+    },
+    "/users/{userId}/testSuites/{suiteId}": {
+      "schema": { "$ref": "#/entities/TestSuiteRecord" },
+      "description": "Per-user built-in test suites with atomic test cases and Senior QA sign-off."
+    },
+    "/users/{userId}/testRuns/{runId}": {
+      "schema": { "$ref": "#/entities/TestRunRecord" },
+      "description": "Per-user test suite execution runs and release pass-rate summaries."
+    },
+    "/users/{userId}/defects/{defectId}": {
+      "schema": { "$ref": "#/entities/DefectRecord" },
+      "description": "Per-user defect log with optional Redmine links and failure evidence."
     }
   }
 }

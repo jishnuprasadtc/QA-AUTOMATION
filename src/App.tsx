@@ -16,6 +16,7 @@ import {
   Users,
   Bot,
   ClipboardCheck,
+  ClipboardList,
   BookOpen,
   Menu,
 } from 'lucide-react';
@@ -139,7 +140,15 @@ import { UsersTableView, type RegisteredUserDisplayRow } from './components/User
 import { AILabWorkspace } from './components/ailab/AILabWorkspace';
 import { QAStandardsHub } from './components/QAStandardsHub';
 import { ManualDocsView } from './components/ManualDocsView';
+import { TestSuitesView } from './components/TestSuitesView';
 import { AppSidebar } from './components/layout/AppSidebar';
+import type { TestSuiteDashboardSummary } from './types/qa';
+import {
+  computeTestSuiteDashboardSummary,
+  loadDefectsFromFirestore,
+  loadTestRunsFromFirestore,
+  loadTestSuitesFromFirestore,
+} from './lib/testSuitesStore';
 
 const EMPTY_MAPPING: ColumnMapping = {
   testId: 0,
@@ -252,6 +261,7 @@ export default function App() {
   const [autoEmailEnabled, setAutoEmailEnabled] = useState(true);
   const [lastAlertSentAt, setLastAlertSentAt] = useState<string | null>(null);
   const [smtpConfigured, setSmtpConfigured] = useState(false);
+  const [testSuiteSummary, setTestSuiteSummary] = useState<TestSuiteDashboardSummary | null>(null);
   const [showPendingAlertModal, setShowPendingAlertModal] = useState(false);
   const [pendingBannerDismissed, setPendingBannerDismissed] = useState(false);
   const hasTriggeredStartupAlertRef = useRef(false);
@@ -682,13 +692,39 @@ export default function App() {
     }
   }, [workspaceView, isAdminUser, loadRegisteredUsers]);
 
+  // Hydrate compact Test Suites & Runs summary for the Dashboard card
+  useEffect(() => {
+    if (!firebaseCloudUid) {
+      setTestSuiteSummary(null);
+      return;
+    }
+    let active = true;
+    Promise.all([
+      loadTestSuitesFromFirestore(firebaseCloudUid),
+      loadTestRunsFromFirestore(firebaseCloudUid),
+      loadDefectsFromFirestore(firebaseCloudUid),
+    ])
+      .then(([s, r, d]) => {
+        if (active) setTestSuiteSummary(computeTestSuiteDashboardSummary(s, r, d));
+      })
+      .catch(() => {
+        // Non-fatal if rules aren't deployed yet or offline
+      });
+    return () => {
+      active = false;
+    };
+  }, [firebaseCloudUid]);
+
   // Debounced Firestore sync for compact workspace preferences (skipping no-op writes)
   useEffect(() => {
     if (!firebaseUser?.uid || !firebaseUser.emailVerified || !firestoreHydratedRef.current) {
       return;
     }
     const persistedView: 'dashboard' | 'redmine' | 'sheets' | 'ailab' =
-      workspaceView === 'users' || workspaceView === 'standards' || workspaceView === 'docs'
+      workspaceView === 'users' ||
+      workspaceView === 'standards' ||
+      workspaceView === 'docs' ||
+      workspaceView === 'testsuites'
         ? 'dashboard'
         : workspaceView;
     const nextPrefs = {
@@ -2777,6 +2813,8 @@ export default function App() {
   const currentPageTitle =
     workspaceView === 'dashboard'
       ? 'Dashboard'
+      : workspaceView === 'testsuites'
+      ? 'Test Suites & Runs'
       : workspaceView === 'redmine'
       ? 'Redmine Issues'
       : workspaceView === 'ailab'
@@ -3029,6 +3067,19 @@ export default function App() {
             setMentorTab(tab);
             setIsMentorMinimized(false);
           }}
+          testSuiteSummary={testSuiteSummary}
+          onOpenTestSuites={() => setWorkspaceView('testsuites')}
+        />
+      )}
+
+      {workspaceView === 'testsuites' && (
+        <TestSuitesView
+          firebaseUid={firebaseCloudUid}
+          isAdminUser={isAdminUser}
+          userName={
+            appUser?.name || firebaseUser?.displayName || appUser?.email?.split('@')[0] || 'QA Tester'
+          }
+          onSummaryChange={setTestSuiteSummary}
         />
       )}
 
@@ -3523,13 +3574,13 @@ export default function App() {
 
         <button
           type="button"
-          onClick={() => setWorkspaceView('docs')}
+          onClick={() => setWorkspaceView('testsuites')}
           className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[10px] font-medium transition-colors cursor-pointer ${
-            workspaceView === 'docs' ? 'text-[#3730A3] font-semibold' : 'text-zinc-500'
+            workspaceView === 'testsuites' ? 'text-[#3730A3] font-semibold' : 'text-zinc-500'
           }`}
         >
-          <BookOpen className="w-[18px] h-[18px]" />
-          <span>Docs</span>
+          <ClipboardList className="w-[18px] h-[18px]" />
+          <span>Suites</span>
         </button>
       </nav>
       </div>

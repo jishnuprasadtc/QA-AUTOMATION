@@ -40,6 +40,10 @@ service cloud.firestore {
       return val is string && val.size() >= 8 && val.size() <= 1000 && val.matches('^https?://.+$');
     }
 
+    function isValidOptionalHttpUrl(val) {
+      return val is string && (val == '' || (val.size() >= 8 && val.size() <= 1000 && val.matches('^https?://.+$')));
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -254,6 +258,108 @@ service cloud.firestore {
         && (data.seniorSuggestions.size() == 0 || data.seniorSuggestions[0] is map)
         && data.seniorUpdates is list && data.seniorUpdates.size() <= 50
         && (data.seniorUpdates.size() == 0 || data.seniorUpdates[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTestSuite(data, userId, suiteId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'name', 'module', 'releaseTag', 'environment',
+          'description', 'cases', 'signOffStatus', 'seniorComments',
+          'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'module', 'releaseTag', 'environment',
+          'description', 'cases', 'signOffStatus', 'seniorComments',
+          'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == suiteId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.module is string && data.module.size() <= 120
+        && data.releaseTag is string && data.releaseTag.size() <= 60
+        && data.environment is string && data.environment.size() <= 80
+        && data.description is string && data.description.size() <= 1500
+        && data.cases is list && data.cases.size() <= 150
+        && (data.cases.size() == 0 || data.cases[0] is map)
+        && data.signOffStatus is string && data.signOffStatus in ['pending', 'approved', 'changes_requested']
+        && data.seniorComments is list && data.seniorComments.size() <= 50
+        && (data.seniorComments.size() == 0 || data.seniorComments[0] is map)
+        && data.reviewedBy is string && data.reviewedBy.size() <= 160
+        && data.reviewedAt is string && data.reviewedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTestRun(data, userId, runId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'suiteId', 'suiteName', 'releaseTag', 'environment',
+          'status', 'testerName', 'results', 'summaryPass', 'summaryFail',
+          'summaryBlocked', 'summarySkipped', 'summaryNotRun', 'passRate',
+          'startedAt', 'completedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'suiteId', 'suiteName', 'releaseTag', 'environment',
+          'status', 'testerName', 'results', 'summaryPass', 'summaryFail',
+          'summaryBlocked', 'summarySkipped', 'summaryNotRun', 'passRate',
+          'startedAt', 'completedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == runId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && isValidId(data.suiteId)
+        && data.suiteName is string && data.suiteName.size() >= 1 && data.suiteName.size() <= 160
+        && data.releaseTag is string && data.releaseTag.size() <= 60
+        && data.environment is string && data.environment.size() <= 80
+        && data.status is string && data.status in ['in_progress', 'completed']
+        && data.testerName is string && data.testerName.size() <= 120
+        && data.results is list && data.results.size() <= 150
+        && (data.results.size() == 0 || data.results[0] is map)
+        && data.summaryPass is int && data.summaryPass >= 0 && data.summaryPass <= 150
+        && data.summaryFail is int && data.summaryFail >= 0 && data.summaryFail <= 150
+        && data.summaryBlocked is int && data.summaryBlocked >= 0 && data.summaryBlocked <= 150
+        && data.summarySkipped is int && data.summarySkipped >= 0 && data.summarySkipped <= 150
+        && data.summaryNotRun is int && data.summaryNotRun >= 0 && data.summaryNotRun <= 150
+        && data.passRate is int && data.passRate >= 0 && data.passRate <= 100
+        && data.startedAt is string && data.startedAt.size() <= 64
+        && data.completedAt is string && data.completedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDefect(data, userId, defectId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'suiteId', 'runId', 'testCaseId', 'title',
+          'severity', 'priority', 'status', 'stepsToReproduce',
+          'expectedResult', 'actualResult', 'evidenceNote', 'evidenceUrl',
+          'redmineUrl', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'suiteId', 'runId', 'testCaseId', 'title',
+          'severity', 'priority', 'status', 'stepsToReproduce',
+          'expectedResult', 'actualResult', 'evidenceNote', 'evidenceUrl',
+          'redmineUrl', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == defectId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.suiteId is string && data.suiteId.size() <= 128
+        && data.runId is string && data.runId.size() <= 128
+        && data.testCaseId is string && data.testCaseId.size() <= 64
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.severity is string && data.severity in ['Critical', 'High', 'Medium', 'Low']
+        && data.priority is string && data.priority in ['P1', 'P2', 'P3']
+        && data.status is string && data.status in ['open', 'in_progress', 'resolved', 'closed']
+        && data.stepsToReproduce is string && data.stepsToReproduce.size() <= 4000
+        && data.expectedResult is string && data.expectedResult.size() <= 1500
+        && data.actualResult is string && data.actualResult.size() <= 1500
+        && data.evidenceNote is string && data.evidenceNote.size() <= 1000
+        && isValidOptionalHttpUrl(data.evidenceUrl)
+        && isValidOptionalHttpUrl(data.redmineUrl)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -491,6 +597,135 @@ service cloud.firestore {
           );
 
         allow delete: if false;
+      }
+
+      // Built-in Test Suites (Owner full CRUD; Senior QA Admin can read & sign off / comment)
+      match /testSuites/{suiteId} {
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(suiteId);
+        allow list: if (isOwner(userId) || isAdmin()) && isValidId(userId) && existing().ownerId == userId;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(suiteId)
+          && isValidTestSuite(incoming(), userId, suiteId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().signOffStatus == 'pending'
+          && incoming().seniorComments.size() == 0
+          && incoming().reviewedBy == ''
+          && incoming().reviewedAt == ''
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isValidTestSuite(incoming(), userId, suiteId)
+          && isValidId(userId)
+          && isValidId(suiteId)
+          && (isOwner(userId) || isAdmin())
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && (
+            // Action: Owner edits suite metadata or test cases
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'module', 'releaseTag', 'environment', 'description', 'cases', 'updatedAt'
+            ])) ||
+            // Action: Owner resets sign-off back to pending when resubmitting for review
+            (isOwner(userId)
+              && incoming().signOffStatus == 'pending'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'module', 'releaseTag', 'environment', 'description', 'cases', 'signOffStatus', 'updatedAt'
+              ])) ||
+            // Action: Senior QA Admin updates sign-off status and review comments
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+              'signOffStatus', 'seniorComments', 'reviewedBy', 'reviewedAt', 'updatedAt'
+            ]))
+          );
+
+        allow delete: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(suiteId)
+          && existing().ownerId == request.auth.uid
+          && parentUserExists(userId);
+      }
+
+      // Test Suite Execution Runs (Owner full CRUD; Senior QA Admin read-only)
+      match /testRuns/{runId} {
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(runId);
+        allow list: if (isOwner(userId) || isAdmin()) && isValidId(userId) && existing().ownerId == userId;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(runId)
+          && isValidTestRun(incoming(), userId, runId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(runId)
+          && isValidTestRun(incoming(), userId, runId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().suiteId == existing().suiteId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'suiteName', 'releaseTag', 'environment', 'status', 'testerName',
+            'results', 'summaryPass', 'summaryFail', 'summaryBlocked',
+            'summarySkipped', 'summaryNotRun', 'passRate', 'completedAt', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(runId)
+          && existing().ownerId == request.auth.uid
+          && parentUserExists(userId);
+      }
+
+      // Built-in Defect Log (Owner full CRUD; Senior QA Admin read-only)
+      match /defects/{defectId} {
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(defectId);
+        allow list: if (isOwner(userId) || isAdmin()) && isValidId(userId) && existing().ownerId == userId;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(defectId)
+          && isValidDefect(incoming(), userId, defectId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(defectId)
+          && isValidDefect(incoming(), userId, defectId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && (
+            // Action: Quick status change
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+            // Action: Full defect edit
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'suiteId', 'runId', 'testCaseId', 'title', 'severity', 'priority',
+              'status', 'stepsToReproduce', 'expectedResult', 'actualResult',
+              'evidenceNote', 'evidenceUrl', 'redmineUrl', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(defectId)
+          && existing().ownerId == request.auth.uid
+          && parentUserExists(userId);
       }
     }
   }

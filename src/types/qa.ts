@@ -253,7 +253,15 @@ export interface WriteConfirmationPayload {
   onConfirm: () => Promise<void>;
 }
 
-export type WorkspaceView = 'dashboard' | 'redmine' | 'sheets' | 'ailab' | 'standards' | 'docs' | 'users';
+export type WorkspaceView =
+  | 'dashboard'
+  | 'testsuites'
+  | 'redmine'
+  | 'sheets'
+  | 'ailab'
+  | 'standards'
+  | 'docs'
+  | 'users';
 
 export type AiLabRecordKind = 'chat' | 'research' | 'doc' | 'transcript';
 
@@ -371,3 +379,109 @@ export interface SavedUserWorkspaceState {
   updatedAt: string | null;
 }
 
+export type SuiteSignOffStatus = 'pending' | 'approved' | 'changes_requested';
+export type SuiteCasePriority = 'P1' | 'P2' | 'P3';
+export type SuiteCaseSeverity = 'Critical' | 'High' | 'Medium' | 'Low';
+export type ExecutionCaseStatus = 'not_run' | 'pass' | 'fail' | 'blocked' | 'skipped';
+export type TestRunStatus = 'in_progress' | 'completed';
+export type DefectStatus = 'open' | 'in_progress' | 'resolved' | 'closed';
+
+export interface SuiteTestCase {
+  id: string;
+  testId: string;
+  title: string;
+  preconditions: string;
+  steps: string;
+  testData: string;
+  expectedResult: string;
+  priority: SuiteCasePriority;
+  severity: SuiteCaseSeverity;
+  category: string;
+}
+
+export interface SuiteSeniorComment {
+  id: string;
+  author: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface TestSuiteRecord {
+  id: string;
+  ownerId: string;
+  name: string;
+  module: string;
+  releaseTag: string;
+  environment: string;
+  description: string;
+  cases: SuiteTestCase[];
+  signOffStatus: SuiteSignOffStatus;
+  seniorComments: SuiteSeniorComment[];
+  reviewedBy: string;
+  reviewedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TestRunCaseResult {
+  caseId: string;
+  testId: string;
+  status: ExecutionCaseStatus;
+  actualResult: string;
+  evidenceNote: string;
+  evidenceUrl: string;
+  defectId: string;
+  executedAt: string;
+}
+
+export interface TestRunRecord {
+  id: string;
+  ownerId: string;
+  suiteId: string;
+  suiteName: string;
+  releaseTag: string;
+  environment: string;
+  status: TestRunStatus;
+  testerName: string;
+  results: TestRunCaseResult[];
+  summaryPass: number;
+  summaryFail: number;
+  summaryBlocked: number;
+  summarySkipped: number;
+  summaryNotRun: number;
+  passRate: number;
+  startedAt: string;
+  completedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DefectRecord {
+  id: string;
+  ownerId: string;
+  suiteId: string;
+  runId: string;
+  testCaseId: string;
+  title: string;
+  severity: SuiteCaseSeverity;
+  priority: SuiteCasePriority;
+  status: DefectStatus;
+  stepsToReproduce: string;
+  expectedResult: string;
+  actualResult: string;
+  evidenceNote: string;
+  evidenceUrl: string;
+  redmineUrl: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TestSuiteDashboardSummary {
+  suiteCount: number;
+  runCount: number;
+  latestPassRate: number | null;
+  latestRunName: string | null;
+  openDefectCount: number;
+  criticalDefectCount: number;
+  pendingSignOffCount: number;
+}

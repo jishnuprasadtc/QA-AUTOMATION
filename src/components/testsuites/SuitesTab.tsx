@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -9,6 +9,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Table2,
   Trash2,
   Upload,
   X,
@@ -45,6 +46,8 @@ interface SuitesTabProps {
     review: { signOffStatus: SuiteSignOffStatus; commentBody?: string; reviewerName: string }
   ) => Promise<void>;
   onStartRunForSuite: (suite: TestSuiteRecord) => void;
+  onOpenGoogleSheetImport: () => void;
+  onPushSuiteToGoogleSheet: (suite: TestSuiteRecord) => Promise<void>;
   onNotify: (tone: 'success' | 'error' | 'info', message: string) => void;
 }
 
@@ -85,6 +88,8 @@ export function SuitesTab({
   onDeleteSuite,
   onUpdateSeniorReview,
   onStartRunForSuite,
+  onOpenGoogleSheetImport,
+  onPushSuiteToGoogleSheet,
   onNotify,
 }: SuitesTabProps) {
   const canEditSuite = !isViewingOtherUser;
@@ -101,6 +106,7 @@ export function SuitesTab({
     description: '',
   });
   const [saving, setSaving] = useState(false);
+  const [pushingSheet, setPushingSheet] = useState(false);
   const [confirmDeleteSuiteId, setConfirmDeleteSuiteId] = useState<string | null>(null);
 
   // Case editor state
@@ -116,7 +122,16 @@ export function SuitesTab({
 
   // Senior QA review state
   const [commentDraft, setCommentDraft] = useState('');
-  const [reviewStatusDraft, setReviewStatusDraft] = useState<SuiteSignOffStatus>('pending');
+
+  // Clear stale forms/confirmations whenever active suite changes or is deleted
+  useEffect(() => {
+    setEditingSuiteMeta(false);
+    setCaseEditorOpen(false);
+    setConfirmDeleteSuiteId(null);
+    setConfirmDeleteCaseId(null);
+    setImportPreview(null);
+    setCommentDraft('');
+  }, [activeSuite?.id]);
 
   const openCreateSuite = () => {
     setEditingSuiteMeta(false);
@@ -217,9 +232,17 @@ export function SuitesTab({
       return;
     }
     const nextCases = [...activeSuite.cases];
+    const finalTestId = caseDraft.testId.trim() || `TC-${String(nextCases.length + 1).padStart(3, '0')}`;
+    const duplicate = activeSuite.cases.some(
+      (c, i) => i !== editingCaseIndex && c.testId.trim().toUpperCase() === finalTestId.toUpperCase()
+    );
+    if (duplicate) {
+      onNotify('error', `Test Case ID "${finalTestId}" already exists in this suite. Use a unique ID.`);
+      return;
+    }
     const cleanCase: SuiteTestCase = {
       ...caseDraft,
-      testId: caseDraft.testId.trim() || `TC-${String(nextCases.length + 1).padStart(3, '0')}`,
+      testId: finalTestId,
       title: caseDraft.title.trim(),
       preconditions: caseDraft.preconditions.trim(),
       steps: caseDraft.steps.trim(),
@@ -229,13 +252,24 @@ export function SuitesTab({
     if (editingCaseIndex !== null) {
       nextCases[editingCaseIndex] = cleanCase;
     } else {
+      if (nextCases.length >= 150) {
+        onNotify('error', 'This suite reached the 150 test case limit. Create another suite to add more.');
+        return;
+      }
       nextCases.push(cleanCase);
     }
     setSaving(true);
     try {
       await onSaveSuite({ ...activeSuite, cases: nextCases });
       setCaseEditorOpen(false);
-      onNotify('success', editingCaseIndex !== null ? 'Test case updated.' : 'Test case added.');
+      onNotify(
+        'success',
+        activeSuite.signOffStatus === 'approved'
+          ? 'Test case saved. Consider resubmitting for Senior QA review.'
+          : editingCaseIndex !== null
+          ? 'Test case updated.'
+          : 'Test case added.'
+      );
     } catch (err: any) {
       onNotify('error', err?.message || 'Could not save test case.');
     } finally {
@@ -275,18 +309,32 @@ export function SuitesTab({
 
   const handleConfirmImport = async () => {
     if (!activeSuite || !importPreview) return;
-    const merged =
+    const rawMerged =
       importMode === 'replace'
-        ? importPreview.importedCases.slice(0, 150)
-        : [...activeSuite.cases, ...importPreview.importedCases].slice(0, 150);
+        ? importPreview.importedCases
+        : [...activeSuite.cases, ...importPreview.importedCases];
+    const merged = rawMerged.slice(0, 150);
+    const actualAdded =
+      importMode === 'replace'
+        ? merged.length
+        : Math.max(0, merged.length - activeSuite.cases.length);
+    const droppedCount = Math.max(0, rawMerged.length - 150);
+
     setSaving(true);
     try {
       await onSaveSuite({ ...activeSuite, cases: merged });
       setImportPreview(null);
-      onNotify(
-        'success',
-        `Imported ${importPreview.importedCases.length} test cases from ${importPreview.fileName}.`
-      );
+      if (droppedCount > 0) {
+        onNotify(
+          'info',
+          `Imported ${actualAdded} test cases (${droppedCount} skipped due to the 150-case suite limit).`
+        );
+      } else {
+        onNotify(
+          'success',
+          `Imported ${actualAdded} test cases from ${importPreview.fileName}.`
+        );
+      }
     } catch (err: any) {
       onNotify('error', err?.message || 'Could not save imported test cases.');
     } finally {
@@ -315,7 +363,7 @@ export function SuitesTab({
 
   const handleSubmitSeniorReview = async (statusOverride?: SuiteSignOffStatus) => {
     if (!activeSuite) return;
-    const statusToSave = statusOverride ?? reviewStatusDraft;
+    const statusToSave = statusOverride ?? activeSuite.signOffStatus;
     setSaving(true);
     try {
       await onUpdateSeniorReview(activeSuite.id, {
@@ -324,7 +372,6 @@ export function SuitesTab({
         reviewerName: reviewerName || 'Senior QA',
       });
       setCommentDraft('');
-      setReviewStatusDraft(statusToSave);
       onNotify('success', 'Senior QA review saved.');
     } catch (err: any) {
       onNotify('error', err?.message || 'Could not update Senior QA review.');
@@ -389,7 +436,6 @@ export function SuitesTab({
                   type="button"
                   onClick={() => {
                     onSelectSuite(suite.id);
-                    setReviewStatusDraft(suite.signOffStatus);
                     setEditingSuiteMeta(false);
                     setCaseEditorOpen(false);
                     setConfirmDeleteSuiteId(null);
@@ -538,14 +584,24 @@ export function SuitesTab({
                 Build structured atomic test cases, import existing CSV or Excel spreadsheets, run live executions, and collect Senior QA sign-off.
               </p>
               {canEditSuite && (
-                <button
-                  type="button"
-                  onClick={openCreateSuite}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#3730A3] hover:bg-[#312E81] rounded-lg cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Create First Suite</span>
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={openCreateSuite}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#3730A3] hover:bg-[#312E81] rounded-lg cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Create First Suite</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenGoogleSheetImport}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#059669] bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg cursor-pointer"
+                  >
+                    <Table2 className="w-3.5 h-3.5" />
+                    <span>Import Google Sheet</span>
+                  </button>
+                </div>
               )}
             </div>
           )
@@ -646,11 +702,19 @@ export function SuitesTab({
                       </button>
                       <button
                         type="button"
+                        onClick={onOpenGoogleSheetImport}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-[#059669] bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg cursor-pointer"
+                      >
+                        <Table2 className="w-3.5 h-3.5" />
+                        <span>Import Google Sheet</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => fileInputRef.current?.click()}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-medium text-zinc-700 bg-white border border-stone-200 hover:bg-stone-50 rounded-lg cursor-pointer"
                       >
                         <Upload className="w-3.5 h-3.5" />
-                        <span>Import CSV / Excel</span>
+                        <span>CSV / Excel</span>
                       </button>
                       <input
                         ref={fileInputRef}
@@ -675,7 +739,23 @@ export function SuitesTab({
                 </div>
 
                 {activeSuite.cases.length > 0 && (
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={pushingSheet}
+                      onClick={async () => {
+                        setPushingSheet(true);
+                        try {
+                          await onPushSuiteToGoogleSheet(activeSuite);
+                        } finally {
+                          setPushingSheet(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-xs font-medium text-[#059669] bg-white border border-emerald-200 hover:bg-emerald-50 rounded-lg disabled:opacity-50 cursor-pointer"
+                    >
+                      <Table2 className="w-3.5 h-3.5" />
+                      <span>{pushingSheet ? 'Pushing...' : 'To Sheets'}</span>
+                    </button>
                     <button
                       type="button"
                       onClick={handleExportCsv}

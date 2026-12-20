@@ -3,6 +3,7 @@ import {
   BarChart3,
   Bug,
   ClipboardList,
+  ExternalLink,
   PlayCircle,
   Users,
   X,
@@ -10,6 +11,7 @@ import {
 import type {
   DefectRecord,
   DefectStatus,
+  SpreadsheetMeta,
   SuiteSignOffStatus,
   SuiteTestCase,
   TestRunCaseResult,
@@ -38,13 +40,32 @@ import {
 import { SuitesTab } from './testsuites/SuitesTab';
 import { RunnerTab } from './testsuites/RunnerTab';
 import { DefectsTab, ReleaseSummaryTab } from './testsuites/SummaryDefectsTabs';
+import {
+  GoogleSheetImportModal,
+  type SheetImportConfirmOptions,
+} from './testsuites/GoogleSheetImportModal';
+import { getAccessToken, googleSignIn } from '../lib/firebaseAuth';
+import {
+  exportSuiteOrRunToGoogleSheet,
+  WorkspaceAuthError,
+} from '../lib/googleWorkspace';
+import { buildRunResultsFromPreview } from '../lib/testCaseImport';
 
 type SubTab = 'suites' | 'runner' | 'summary' | 'defects';
+
+interface NoticeState {
+  tone: 'success' | 'error' | 'info';
+  message: string;
+  link?: { label: string; url: string };
+}
 
 interface TestSuitesViewProps {
   firebaseUid: string | null;
   isAdminUser: boolean;
   userName: string;
+  activeSpreadsheet?: SpreadsheetMeta | null;
+  activeTabTitle?: string | null;
+  activeSheetRows?: string[][];
   onSummaryChange?: (summary: TestSuiteDashboardSummary) => void;
 }
 
@@ -52,13 +73,17 @@ export function TestSuitesView({
   firebaseUid,
   isAdminUser,
   userName,
+  activeSpreadsheet = null,
+  activeTabTitle = null,
+  activeSheetRows = [],
   onSummaryChange,
 }: TestSuitesViewProps) {
   const [subTab, setSubTab] = useState<SubTab>('suites');
   const [members, setMembers] = useState<FirestoreUserTableRow[]>([]);
   const [targetUid, setTargetUid] = useState<string>(firebaseUid || '');
   const [loading, setLoading] = useState(true);
-  const [notice, setNotice] = useState<{ tone: 'success' | 'error' | 'info'; message: string } | null>(null);
+  const [notice, setNotice] = useState<NoticeState | null>(null);
+  const [gsImportOpen, setGsImportOpen] = useState(false);
 
   const [suites, setSuites] = useState<TestSuiteRecord[]>([]);
   const [runs, setRuns] = useState<TestRunRecord[]>([]);
@@ -92,9 +117,16 @@ export function TestSuitesView({
   const effectiveUid = targetUid || firebaseUid || '';
   const isViewingOtherUser = Boolean(firebaseUid && effectiveUid && effectiveUid !== firebaseUid);
 
-  const pushNotice = useCallback((tone: 'success' | 'error' | 'info', message: string) => {
-    setNotice({ tone, message });
-  }, []);
+  const pushNotice = useCallback(
+    (
+      tone: 'success' | 'error' | 'info',
+      message: string,
+      link?: { label: string; url: string }
+    ) => {
+      setNotice({ tone, message, link });
+    },
+    []
+  );
 
   const refreshAll = useCallback(async (uidToLoad: string) => {
     if (!uidToLoad) {
@@ -368,6 +400,221 @@ export function TestSuitesView({
     pushNotice('success', 'Defect deleted.');
   };
 
+  const ensureGoogleToken = async (): Promise<string> => {
+    const existing = getAccessToken();
+    if (existing) return existing;
+    const result = await googleSignIn(false, true, false);
+    if (!result.accessToken) {
+      throw new Error('Google Sheets access was not granted. Click "To Sheets" again to connect.');
+    }
+    return result.accessToken;
+  };
+
+  const handleConfirmGoogleSheetImport = async (opts: SheetImportConfirmOptions) => {
+    if (!effectiveUid) return;
+    const activeSuite = suites.find((s) => s.id === selectedSuiteId) || null;
+    const incomingCases = opts.preview.importedCases;
+    const nowMs = Date.now();
+    const MAX_CASES = 150;
+
+    let suiteToSave: Omit<TestSuiteRecord, 'ownerId' | 'createdAt' | 'updatedAt'>;
+    let addedCount = incomingCases.length;
+    let droppedCount = 0;
+
+    if (opts.target === 'new_suite' || !activeSuite) {
+      const capped = incomingCases.slice(0, MAX_CASES);
+      addedCount = capped.length;
+      droppedCount = Math.max(0, incomingCases.length - capped.length);
+      suiteToSave = {
+        id: `suite-${nowMs}`,
+        name: opts.suiteName.trim() || `${opts.preview.fileName} — ${opts.preview.sheetName}`,
+        module: opts.module.trim() || opts.preview.sheetName || 'Imported Sheet',
+        releaseTag: opts.releaseTag.trim() || 'v1.0.0',
+        environment: opts.environment.trim() || 'Staging',
+        description: `Imported from Google Sheet "${opts.preview.fileName}" (tab: ${opts.preview.sheetName}).`,
+        cases: capped,
+        signOffStatus: 'pending',
+        seniorComments: [],
+        reviewedBy: '',
+        reviewedAt: '',
+      };
+    } else if (opts.target === 'replace') {
+      const capped = incomingCases.slice(0, MAX_CASES);
+      addedCount = capped.length;
+      droppedCount = Math.max(0, incomingCases.length - capped.length);
+      suiteToSave = {
+        ...activeSuite,
+        cases: capped,
+      };
+    } else {
+      const remaining = Math.max(0, MAX_CASES - activeSuite.cases.length);
+      const toAppend = incomingCases.slice(0, remaining);
+      addedCount = toAppend.length;
+      droppedCount = Math.max(0, incomingCases.length - toAppend.length);
+      suiteToSave = {
+        ...activeSuite,
+        cases: [...activeSuite.cases, ...toAppend],
+      };
+    }
+
+    const savedSuite = await saveTestSuiteInFirestore(effectiveUid, suiteToSave, {
+      resetSignOffOnEdit: opts.target !== 'new_suite' && Boolean(activeSuite?.signOffStatus === 'approved'),
+    });
+    const nextSuites = [savedSuite, ...suites.filter((s) => s.id !== savedSuite.id)];
+    setSuites(nextSuites);
+    setSelectedSuiteId(savedSuite.id);
+
+    const allowedCaseIds = new Set(savedSuite.cases.map((c) => c.id));
+    const importedCaseIds = new Set(incomingCases.map((c) => c.id));
+    const keptParsedRows = opts.preview.parsedResults.filter(
+      (r) => importedCaseIds.has(r.caseId) && allowedCaseIds.has(r.caseId)
+    );
+    const caseById = new Map(savedSuite.cases.map((c) => [c.id, c]));
+
+    let nextRuns = runs;
+    let nextDefects = defects;
+    let createdRun: TestRunRecord | null = null;
+    let createdDefectCount = 0;
+
+    // Optionally log Failed rows into the Defect Log first so we can link defectId onto the run
+    const defectIdByCaseId = new Map<string, string>();
+    const pendingRunId =
+      opts.createExecutionRun && opts.preview.hasExecutionData ? `run-${nowMs}` : '';
+
+    if (opts.createDefectsForFailures) {
+      const failedRows = keptParsedRows.filter((r) => r.status === 'fail');
+      const addedDefects: DefectRecord[] = [];
+      for (let i = 0; i < failedRows.length; i++) {
+        const row = failedRows[i];
+        const tc = caseById.get(row.caseId);
+        const savedDefect = await saveDefectInFirestore(effectiveUid, {
+          id: `bug-${nowMs}-${i}`,
+          suiteId: savedSuite.id,
+          runId: pendingRunId,
+          testCaseId: row.testId,
+          title: tc ? `[${row.testId}] ${tc.title}`.slice(0, 200) : `Failure in ${row.testId}`,
+          severity: tc?.severity || 'High',
+          priority: tc?.priority || 'P1',
+          status: 'open',
+          stepsToReproduce: tc?.steps || '',
+          expectedResult: tc?.expectedResult || '',
+          actualResult: row.actualResult || '',
+          evidenceNote: row.evidenceNote || '',
+          evidenceUrl: row.evidenceUrl || '',
+          redmineUrl: row.redmineUrl || '',
+        });
+        defectIdByCaseId.set(row.caseId, savedDefect.id);
+        addedDefects.push(savedDefect);
+      }
+      if (addedDefects.length > 0) {
+        createdDefectCount = addedDefects.length;
+        nextDefects = [...addedDefects, ...defects];
+        setDefects(nextDefects);
+      }
+    }
+
+    if (pendingRunId) {
+      const runResults = buildRunResultsFromPreview({
+        ...opts.preview,
+        parsedResults: keptParsedRows,
+      }).map((r) => ({
+        ...r,
+        defectId: defectIdByCaseId.get(r.caseId) || '',
+      }));
+      const allExecuted =
+        runResults.length > 0 && runResults.every((r) => r.status !== 'not_run');
+      createdRun = await saveTestRunInFirestore(effectiveUid, {
+        id: pendingRunId,
+        suiteId: savedSuite.id,
+        suiteName: savedSuite.name,
+        releaseTag: opts.releaseTag.trim() || savedSuite.releaseTag || 'v1.0.0',
+        environment: opts.environment.trim() || savedSuite.environment || 'Staging',
+        status: allExecuted ? 'completed' : 'in_progress',
+        testerName: userName || 'QA Tester',
+        results: runResults,
+        startedAt: new Date(nowMs).toISOString(),
+        completedAt: allExecuted ? new Date(nowMs).toISOString() : '',
+      });
+      nextRuns = [createdRun, ...runs];
+      setRuns(nextRuns);
+      setActiveRunId(createdRun.id);
+      setSubTab('runner');
+    } else {
+      setSubTab('suites');
+    }
+
+    syncOwnerSummary(nextSuites, nextRuns, nextDefects);
+
+    const parts: string[] = [
+      `Imported ${addedCount} case${addedCount === 1 ? '' : 's'} from "${opts.preview.sheetName}"`,
+    ];
+    if (droppedCount > 0) {
+      parts.push(`(${droppedCount} skipped due to 150-case suite limit)`);
+    }
+    if (createdRun) {
+      parts.push(`• Created execution run (${createdRun.summaryPass}P / ${createdRun.summaryFail}F / ${createdRun.summaryBlocked}B)`);
+    }
+    if (createdDefectCount > 0) {
+      parts.push(`• Logged ${createdDefectCount} defect${createdDefectCount === 1 ? '' : 's'}`);
+    }
+    pushNotice(
+      'success',
+      parts.join(' '),
+      opts.sourceUrl ? { label: 'Open source sheet', url: opts.sourceUrl } : undefined
+    );
+  };
+
+  const handlePushSuiteToGoogleSheet = async (suite: TestSuiteRecord) => {
+    try {
+      const token = await ensureGoogleToken();
+      const targetId = activeSpreadsheet?.spreadsheetId || undefined;
+      const result = await exportSuiteOrRunToGoogleSheet(token, {
+        targetSpreadsheetId: targetId,
+        spreadsheetTitle: `${suite.name} — Test Suite`,
+        tabTitle: `Suite_${suite.module || suite.name}`.slice(0, 40),
+        cases: suite.cases,
+      });
+      pushNotice(
+        'success',
+        `Pushed ${result.rowsWritten} test cases to tab "${result.tabTitle}"${targetId ? ' in your open Google Sheet' : ' in a new Google Sheet'}.`,
+        { label: 'Open in Google Sheets', url: result.spreadsheetUrl }
+      );
+    } catch (err: any) {
+      if (err instanceof WorkspaceAuthError) {
+        pushNotice('error', 'Google Sheets session expired. Click "To Sheets" again to reconnect.');
+      } else {
+        pushNotice('error', err?.message || 'Could not export suite to Google Sheets.');
+      }
+    }
+  };
+
+  const handlePushRunToGoogleSheet = async (run: TestRunRecord, suite: TestSuiteRecord | null) => {
+    try {
+      const token = await ensureGoogleToken();
+      const targetId = activeSpreadsheet?.spreadsheetId || undefined;
+      const result = await exportSuiteOrRunToGoogleSheet(token, {
+        targetSpreadsheetId: targetId,
+        spreadsheetTitle: `${run.suiteName} (${run.releaseTag}) — Execution Run`,
+        tabTitle: `Run_${run.releaseTag || 'latest'}_${run.environment || 'QA'}`.slice(0, 40),
+        cases: suite?.cases || [],
+        run,
+      });
+      pushNotice(
+        'success',
+        `Pushed ${result.rowsWritten} run results to tab "${result.tabTitle}"${targetId ? ' in your open Google Sheet' : ' in a new Google Sheet'}.`,
+        { label: 'Open in Google Sheets', url: result.spreadsheetUrl }
+      );
+    } catch (err: any) {
+      if (err instanceof WorkspaceAuthError) {
+        pushNotice('error', 'Google Sheets session expired. Click "To Sheets" again to reconnect.');
+      } else {
+        pushNotice('error', err?.message || 'Could not export execution run to Google Sheets.');
+      }
+    }
+  };
+
+  const activeSuiteForModal = suites.find((s) => s.id === selectedSuiteId) || null;
+
   const openDefectCount = defects.filter(
     (d) => d.status === 'open' || d.status === 'in_progress'
   ).length;
@@ -446,12 +693,25 @@ export function TestSuitesView({
                 : 'bg-sky-50 border-sky-200 text-sky-800'
             }`}
           >
-            <span>{notice.message}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span>{notice.message}</span>
+              {notice.link && (
+                <a
+                  href={notice.link.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold underline underline-offset-2 hover:opacity-80"
+                >
+                  {notice.link.label}
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => setNotice(null)}
               aria-label="Dismiss notification"
-              className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+              className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -524,6 +784,8 @@ export function TestSuitesView({
                 onDeleteSuite={handleDeleteSuite}
                 onUpdateSeniorReview={handleUpdateSeniorReview}
                 onStartRunForSuite={handleStartRunFromSuiteButton}
+                onOpenGoogleSheetImport={() => setGsImportOpen(true)}
+                onPushSuiteToGoogleSheet={handlePushSuiteToGoogleSheet}
                 onNotify={pushNotice}
               />
             )}
@@ -540,6 +802,7 @@ export function TestSuitesView({
                 onSaveRun={handleSaveRun}
                 onDeleteRun={handleDeleteRun}
                 onLogDefectFromFailure={handleLogDefectFromFailure}
+                onPushRunToGoogleSheet={handlePushRunToGoogleSheet}
                 onNotify={pushNotice}
               />
             )}
@@ -562,7 +825,10 @@ export function TestSuitesView({
                 defects={defects}
                 isViewingOtherUser={isViewingOtherUser}
                 prefillDefect={prefillDefect}
-                onClearPrefill={() => setPrefillDefect(null)}
+                onClearPrefill={() => {
+                  setPrefillDefect(null);
+                  setPendingLinkTarget(null);
+                }}
                 onSaveDefect={handleSaveDefect}
                 onUpdateDefectStatus={handleUpdateDefectStatus}
                 onDeleteDefect={handleDeleteDefect}
@@ -572,6 +838,16 @@ export function TestSuitesView({
           </>
         )}
       </div>
+
+      <GoogleSheetImportModal
+        isOpen={gsImportOpen}
+        onClose={() => setGsImportOpen(false)}
+        activeSuite={activeSuiteForModal}
+        activeSpreadsheet={activeSpreadsheet}
+        activeTabTitle={activeTabTitle}
+        activeSheetRows={activeSheetRows}
+        onConfirmImport={handleConfirmGoogleSheetImport}
+      />
     </div>
   );
 }

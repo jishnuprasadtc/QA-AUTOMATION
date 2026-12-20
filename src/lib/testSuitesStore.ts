@@ -171,15 +171,20 @@ export function computeTestSuiteDashboardSummary(
   defects: DefectRecord[]
 ): TestSuiteDashboardSummary {
   const sortedRuns = [...runs].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-  const latestRun = sortedRuns[0] || null;
+  const scoredRun =
+    sortedRuns.find((r) => r.summaryPass + r.summaryFail + r.summaryBlocked > 0) || null;
   const openDefects = defects.filter((d) => d.status === 'open' || d.status === 'in_progress');
   const criticalDefects = openDefects.filter((d) => d.severity === 'Critical');
   const pendingSignOffs = suites.filter((s) => s.signOffStatus !== 'approved');
   return {
     suiteCount: suites.length,
     runCount: runs.length,
-    latestPassRate: latestRun ? latestRun.passRate : null,
-    latestRunName: latestRun ? `${latestRun.suiteName} (${latestRun.releaseTag || 'No tag'})` : null,
+    latestPassRate: scoredRun ? scoredRun.passRate : null,
+    latestRunName: scoredRun
+      ? `${scoredRun.suiteName} (${scoredRun.releaseTag || 'No tag'})`
+      : sortedRuns[0]
+      ? `${sortedRuns[0].suiteName} (${sortedRuns[0].releaseTag || 'No tag'})`
+      : null,
     openDefectCount: openDefects.length,
     criticalDefectCount: criticalDefects.length,
     pendingSignOffCount: pendingSignOffs.length,

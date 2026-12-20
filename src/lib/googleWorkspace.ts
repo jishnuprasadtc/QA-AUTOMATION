@@ -4,6 +4,8 @@ import type {
   SpreadsheetMeta,
   StagedStoryTestCase,
   StagedSuggestion,
+  SuiteTestCase,
+  TestRunRecord,
 } from '../types/qa';
 import { columnIndexToLetter } from './columnMapping';
 
@@ -1264,3 +1266,206 @@ export async function createSpreadsheetWithTestCases(
     formattingApplied,
   };
 }
+
+/**
+ * Push a built-in Test Suite (atomic test cases) to a new tab in an existing Google Sheet,
+ * or create a brand-new Google Sheet if targetSpreadsheetId is omitted.
+ */
+export async function exportSuiteOrRunToGoogleSheet(
+  accessToken: string,
+  options: {
+    targetSpreadsheetId?: string;
+    spreadsheetTitle: string;
+    tabTitle: string;
+    cases: SuiteTestCase[];
+    run?: TestRunRecord | null;
+  }
+): Promise<{
+  spreadsheetId: string;
+  spreadsheetUrl: string;
+  tabTitle: string;
+  rowsWritten: number;
+}> {
+  const { targetSpreadsheetId, spreadsheetTitle, tabTitle, cases, run } = options;
+  if (cases.length === 0 && !run) {
+    throw new Error('Add at least one test case before exporting to Google Sheets.');
+  }
+
+  const headers = run
+    ? [
+        'TEST ID',
+        'TITLE',
+        'CATEGORY',
+        'PRIORITY',
+        'SEVERITY',
+        'STATUS',
+        'ACTUAL RESULT',
+        'EXPECTED RESULT',
+        'EVIDENCE NOTE',
+        'EVIDENCE URL',
+        'DEFECT ID',
+        'EXECUTED AT',
+      ]
+    : [
+        'TEST ID',
+        'TITLE',
+        'CATEGORY',
+        'PRIORITY',
+        'SEVERITY',
+        'PRECONDITIONS',
+        'TEST STEPS',
+        'TEST DATA',
+        'EXPECTED RESULT',
+      ];
+
+  const rows: string[][] = run
+    ? run.results.map((r) => {
+        const tc = cases.find((c) => c.id === r.caseId);
+        return [
+          r.testId || '',
+          tc?.title || '',
+          tc?.category || '',
+          tc?.priority || '',
+          tc?.severity || '',
+          r.status.toUpperCase(),
+          r.actualResult || '',
+          tc?.expectedResult || '',
+          r.evidenceNote || '',
+          r.evidenceUrl || '',
+          r.defectId || '',
+          r.executedAt || '',
+        ];
+      })
+    : cases.map((c) => [
+        c.testId || '',
+        c.title || '',
+        c.category || '',
+        c.priority || '',
+        c.severity || '',
+        c.preconditions || '',
+        c.steps || '',
+        c.testData || '',
+        c.expectedResult || '',
+      ]);
+
+  const cleanTab = sanitizeTabTitle(tabTitle, run ? 'Run_Results' : 'Test_Suite');
+  let spreadsheetId = targetSpreadsheetId?.trim() || '';
+  let spreadsheetUrl = '';
+  let sheetId = 0;
+  let resolvedTab = cleanTab;
+
+  const endColLetter = columnIndexToLetter(headers.length - 1);
+  const allValues = [headers, ...rows];
+
+  if (spreadsheetId) {
+    const ensured = await ensureTabExists(
+      accessToken,
+      spreadsheetId,
+      cleanTab,
+      headers,
+      allValues.length + 10
+    );
+    sheetId = ensured.sheetId;
+    resolvedTab = ensured.tabTitle;
+    spreadsheetUrl = ensured.spreadsheetUrl;
+
+    await ensureGridCapacity(
+      accessToken,
+      spreadsheetId,
+      sheetId,
+      ensured.rowCount,
+      ensured.columnCount,
+      allValues.length + 2,
+      headers.length
+    );
+
+    if (!ensured.created) {
+      const clearRange = `${quoteSheetTitle(resolvedTab)}!A1:${endColLetter}${Math.max(ensured.rowCount, allValues.length)}`;
+      await googleFetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(clearRange)}:clear`,
+        accessToken,
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+    }
+  } else {
+    const created = await googleFetch<{
+      spreadsheetId: string;
+      spreadsheetUrl?: string;
+      sheets?: Array<{ properties?: { sheetId?: number; title?: string } }>;
+    }>('https://sheets.googleapis.com/v4/spreadsheets', accessToken, {
+      method: 'POST',
+      body: JSON.stringify({
+        properties: { title: spreadsheetTitle.trim() || 'QA Test Suite Export' },
+        sheets: [
+          {
+            properties: {
+              title: cleanTab,
+              gridProperties: {
+                frozenRowCount: 1,
+                rowCount: Math.max(100, allValues.length + 30),
+                columnCount: Math.max(headers.length + 2, 14),
+              },
+            },
+          },
+        ],
+      }),
+    });
+    spreadsheetId = created.spreadsheetId;
+    sheetId = created.sheets?.[0]?.properties?.sheetId ?? 0;
+    resolvedTab = created.sheets?.[0]?.properties?.title || cleanTab;
+    spreadsheetUrl =
+      created.spreadsheetUrl ||
+      `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
+  }
+
+  const range = `${quoteSheetTitle(resolvedTab)}!A1:${endColLetter}${allValues.length}`;
+
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=RAW`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ values: allValues }),
+    }
+  );
+
+  await tryApplySheetFormatting(accessToken, spreadsheetId, [
+    {
+      repeatCell: {
+        range: {
+          sheetId,
+          startRowIndex: 0,
+          endRowIndex: 1,
+          startColumnIndex: 0,
+          endColumnIndex: headers.length,
+        },
+        cell: {
+          userEnteredFormat: {
+            backgroundColor: HEADER_AMBER_BG,
+            textFormat: { bold: true },
+            verticalAlignment: 'MIDDLE',
+          },
+        },
+        fields: 'userEnteredFormat(backgroundColor,textFormat.bold,verticalAlignment)',
+      },
+    },
+    {
+      autoResizeDimensions: {
+        dimensions: {
+          sheetId,
+          dimension: 'COLUMNS',
+          startIndex: 0,
+          endIndex: headers.length,
+        },
+      },
+    },
+  ]);
+
+  return {
+    spreadsheetId,
+    spreadsheetUrl,
+    tabTitle: resolvedTab,
+    rowsWritten: rows.length,
+  };
+}
+

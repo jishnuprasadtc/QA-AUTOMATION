@@ -3079,6 +3079,9 @@ export default function App() {
           userName={
             appUser?.name || firebaseUser?.displayName || appUser?.email?.split('@')[0] || 'QA Tester'
           }
+          activeSpreadsheet={activeSpreadsheet}
+          activeTabTitle={activeTabTitle}
+          activeSheetRows={sheetRows}
           onSummaryChange={setTestSuiteSummary}
         />
       )}

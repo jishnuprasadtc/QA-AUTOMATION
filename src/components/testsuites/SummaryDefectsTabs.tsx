@@ -63,11 +63,13 @@ export function ReleaseSummaryTab({
 
   const totals = useMemo(() => {
     const completed = runs.filter((r) => r.status === 'completed').length;
-    const avgPass =
-      runs.length > 0 ? Math.round(runs.reduce((acc, r) => acc + r.passRate, 0) / runs.length) : 0;
+    const totalPass = runs.reduce((acc, r) => acc + r.summaryPass, 0);
+    const totalFail = runs.reduce((acc, r) => acc + r.summaryFail, 0);
+    const totalBlocked = runs.reduce((acc, r) => acc + r.summaryBlocked, 0);
+    const totalScored = totalPass + totalFail + totalBlocked;
+    const weightedPassRate = totalScored > 0 ? Math.round((totalPass / totalScored) * 100) : null;
     const approvedSuites = suites.filter((s) => s.signOffStatus === 'approved').length;
-    const totalFails = runs.reduce((acc, r) => acc + r.summaryFail, 0);
-    return { completed, avgPass, approvedSuites, totalFails };
+    return { completed, weightedPassRate, totalScored, approvedSuites, totalFails: totalFail };
   }, [runs, suites]);
 
   return (
@@ -79,9 +81,11 @@ export function ReleaseSummaryTab({
           <p className="text-[11px] text-zinc-500">{totals.completed} completed</p>
         </div>
         <div className="bg-white border border-stone-200 rounded-xl p-4 space-y-1">
-          <p className="text-[11px] font-medium text-zinc-500">Avg Pass Rate</p>
-          <p className="font-mono text-2xl font-semibold tabular-nums text-[#3730A3]">{totals.avgPass}%</p>
-          <p className="text-[11px] text-zinc-500">Across executed runs</p>
+          <p className="text-[11px] font-medium text-zinc-500">Weighted Pass Rate</p>
+          <p className="font-mono text-2xl font-semibold tabular-nums text-[#3730A3]">
+            {totals.weightedPassRate !== null ? `${totals.weightedPassRate}%` : '—'}
+          </p>
+          <p className="text-[11px] text-zinc-500">{totals.totalScored} scored executions</p>
         </div>
         <div className="bg-white border border-stone-200 rounded-xl p-4 space-y-1">
           <p className="text-[11px] font-medium text-zinc-500">Failed Executions</p>
@@ -172,7 +176,7 @@ export function ReleaseSummaryTab({
                         {r.summaryBlocked}/{r.summarySkipped}
                       </td>
                       <td className="px-3 py-3 text-right font-mono tabular-nums font-bold text-[#3730A3]">
-                        {r.passRate}%
+                        {r.summaryPass + r.summaryFail + r.summaryBlocked > 0 ? `${r.passRate}%` : '—'}
                       </td>
                       <td className="px-3 py-3 text-[11px] font-semibold">
                         <span

@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bug,
   CheckCircle2,
   ExternalLink,
   Image as ImageIcon,
   Play,
+  RefreshCw,
   Save,
+  Table2,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -37,6 +39,7 @@ interface RunnerTabProps {
     testCase: SuiteTestCase | null;
     result: TestRunCaseResult;
   }) => void;
+  onPushRunToGoogleSheet: (run: TestRunRecord, suite: TestSuiteRecord | null) => Promise<void>;
   onNotify: (tone: 'success' | 'error' | 'info', message: string) => void;
 }
 
@@ -66,6 +69,7 @@ export function RunnerTab({
   onSaveRun,
   onDeleteRun,
   onLogDefectFromFailure,
+  onPushRunToGoogleSheet,
   onNotify,
 }: RunnerTabProps) {
   const canEdit = !isViewingOtherUser;
@@ -74,7 +78,9 @@ export function RunnerTab({
   const [draftResults, setDraftResults] = useState<TestRunCaseResult[]>([]);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [pushingSheet, setPushingSheet] = useState(false);
   const [confirmDeleteRunId, setConfirmDeleteRunId] = useState<string | null>(null);
+  const [pendingSwitchRunId, setPendingSwitchRunId] = useState<string | null>(null);
 
   // Start new run form state
   const [startSuiteId, setStartSuiteId] = useState<string>('');
@@ -84,11 +90,26 @@ export function RunnerTab({
 
   // Local preview cache for selected evidence screenshots (keeps Firestore slim under 1 MiB)
   const [localPreviews, setLocalPreviews] = useState<Record<string, { url: string; fileName: string; sizeKb: number }>>({});
+  const previewUrlsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    return () => {
+      previewUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+      previewUrlsRef.current = [];
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!startTester && testerName) {
+      setStartTester(testerName);
+    }
+  }, [testerName, startTester]);
 
   useEffect(() => {
     if (activeRun) {
       setDraftResults(activeRun.results.map((r) => ({ ...r })));
       setDirty(false);
+      setPendingSwitchRunId(null);
     } else {
       setDraftResults([]);
       setDirty(false);
@@ -108,9 +129,16 @@ export function RunnerTab({
     [activeRun, suites]
   );
 
+  const missingSuiteCases = useMemo(() => {
+    if (!linkedSuite) return [];
+    const existingIds = new Set(draftResults.map((r) => r.caseId));
+    return linkedSuite.cases.filter((c) => !existingIds.has(c.id));
+  }, [linkedSuite, draftResults]);
+
   const summary = useMemo(() => computeRunSummary(draftResults), [draftResults]);
   const totalCases = draftResults.length;
-  const executedCount = summary.summaryPass + summary.summaryFail + summary.summaryBlocked + summary.summarySkipped;
+  const scoredCount = summary.summaryPass + summary.summaryFail + summary.summaryBlocked;
+  const executedCount = scoredCount + summary.summarySkipped;
 
   const updateRowResult = (caseId: string, patch: Partial<TestRunCaseResult>) => {
     if (!canEdit) return;
@@ -139,11 +167,19 @@ export function RunnerTab({
       return;
     }
     const previewUrl = URL.createObjectURL(file);
+    previewUrlsRef.current.push(previewUrl);
     const sizeKb = Math.max(1, Math.round(file.size / 1024));
-    setLocalPreviews((prev) => ({
-      ...prev,
-      [caseId]: { url: previewUrl, fileName: file.name, sizeKb },
-    }));
+    setLocalPreviews((prev) => {
+      const oldUrl = prev[caseId]?.url;
+      if (oldUrl) {
+        URL.revokeObjectURL(oldUrl);
+        previewUrlsRef.current = previewUrlsRef.current.filter((u) => u !== oldUrl);
+      }
+      return {
+        ...prev,
+        [caseId]: { url: previewUrl, fileName: file.name, sizeKb },
+      };
+    });
     const current = draftResults.find((r) => r.caseId === caseId);
     const stamp = `Screenshot attached: ${file.name} (${sizeKb} KB)`;
     const nextNote = current?.evidenceNote?.includes(file.name)
@@ -151,6 +187,28 @@ export function RunnerTab({
       : [current?.evidenceNote, stamp].filter(Boolean).join(' | ');
     updateRowResult(caseId, { evidenceNote: nextNote.slice(0, 1000) });
     onNotify('info', 'Screenshot attached to evidence note for this session.');
+  };
+
+  const handleSyncMissingCases = () => {
+    if (missingSuiteCases.length === 0) return;
+    const room = Math.max(0, 150 - draftResults.length);
+    if (room === 0) {
+      onNotify('error', 'This run already has the maximum 150 test cases.');
+      return;
+    }
+    const additions: TestRunCaseResult[] = missingSuiteCases.slice(0, room).map((tc) => ({
+      caseId: tc.id,
+      testId: tc.testId,
+      status: 'not_run',
+      actualResult: '',
+      evidenceNote: '',
+      evidenceUrl: '',
+      defectId: '',
+      executedAt: '',
+    }));
+    setDraftResults((prev) => [...prev, ...additions]);
+    setDirty(true);
+    onNotify('info', `Added ${additions.length} new suite case${additions.length === 1 ? '' : 's'}. Click Save Progress to keep them.`);
   };
 
   const handleStartSubmit = async (e: React.FormEvent) => {
@@ -181,6 +239,16 @@ export function RunnerTab({
 
   const handleSave = async (complete = false) => {
     if (!activeRun) return;
+    const badUrl = draftResults.find(
+      (r) => r.evidenceUrl.trim() && !/^https?:\/\//i.test(r.evidenceUrl.trim())
+    );
+    if (badUrl) {
+      onNotify(
+        'error',
+        `Invalid Evidence URL on ${badUrl.testId}. Start it with https:// or http:// (or clear it).`
+      );
+      return;
+    }
     setSaving(true);
     try {
       await onSaveRun({ ...activeRun, results: draftResults }, complete);
@@ -297,7 +365,14 @@ export function RunnerTab({
                   <button
                     key={r.id}
                     type="button"
-                    onClick={() => onSelectRun(r.id)}
+                    onClick={() => {
+                      if (r.id === activeRun?.id) return;
+                      if (dirty) {
+                        setPendingSwitchRunId(r.id);
+                      } else {
+                        onSelectRun(r.id);
+                      }
+                    }}
                     className={`w-full text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer ${
                       selected
                         ? 'border-[#3730A3]/40 bg-[#EEF2FF]/60'
@@ -307,7 +382,7 @@ export function RunnerTab({
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="font-semibold text-[#18181B] truncate">{r.suiteName}</span>
                       <span className="font-mono font-semibold text-[#3730A3] tabular-nums shrink-0">
-                        {r.passRate}%
+                        {r.summaryPass + r.summaryFail + r.summaryBlocked > 0 ? `${r.passRate}%` : '—'}
                       </span>
                     </div>
                     <div className="text-[11px] text-zinc-500 flex items-center gap-1.5 mt-0.5">
@@ -322,6 +397,32 @@ export function RunnerTab({
                   </button>
                 );
               })}
+            </div>
+          )}
+          {pendingSwitchRunId && (
+            <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 space-y-2">
+              <p className="font-medium">You have unsaved execution changes on the current run.</p>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = pendingSwitchRunId;
+                    setPendingSwitchRunId(null);
+                    setDirty(false);
+                    onSelectRun(id);
+                  }}
+                  className="px-2.5 py-1 font-semibold text-white bg-[#D97706] rounded cursor-pointer"
+                >
+                  Discard &amp; Switch
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingSwitchRunId(null)}
+                  className="px-2.5 py-1 font-medium text-zinc-700 bg-white border border-stone-200 rounded cursor-pointer"
+                >
+                  Stay &amp; Save
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -356,6 +457,32 @@ export function RunnerTab({
 
               {canEdit && (
                 <div className="flex flex-wrap items-center gap-2">
+                  {missingSuiteCases.length > 0 && activeRun.status !== 'completed' && (
+                    <button
+                      type="button"
+                      onClick={handleSyncMissingCases}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium text-[#3730A3] bg-[#EEF2FF] hover:bg-[#3730A3]/15 rounded-lg cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Sync +{missingSuiteCases.length} New</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={pushingSheet}
+                    onClick={async () => {
+                      setPushingSheet(true);
+                      try {
+                        await onPushRunToGoogleSheet({ ...activeRun, results: draftResults }, linkedSuite);
+                      } finally {
+                        setPushingSheet(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium text-[#059669] bg-white border border-emerald-200 hover:bg-emerald-50 rounded-lg disabled:opacity-50 cursor-pointer"
+                  >
+                    <Table2 className="w-3.5 h-3.5" />
+                    <span>{pushingSheet ? 'Pushing...' : 'To Sheets'}</span>
+                  </button>
                   <button
                     type="button"
                     disabled={saving || !dirty}
@@ -363,7 +490,7 @@ export function RunnerTab({
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-medium text-zinc-700 bg-white border border-stone-200 hover:bg-stone-50 rounded-lg disabled:opacity-40 cursor-pointer"
                   >
                     <Save className="w-3.5 h-3.5" />
-                    <span>{saving ? 'Saving...' : 'Save Progress'}</span>
+                    <span>{saving ? 'Saving...' : dirty ? 'Save Progress *' : 'Saved'}</span>
                   </button>
                   <button
                     type="button"
@@ -408,6 +535,20 @@ export function RunnerTab({
               )}
             </div>
 
+            {dirty && canEdit && (
+              <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 flex items-center justify-between gap-2 text-[11px] text-amber-900">
+                <span>Unsaved changes — save progress before switching tabs or runs.</span>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => handleSave(false)}
+                  className="px-2.5 py-1 font-semibold text-white bg-[#D97706] hover:bg-amber-700 rounded cursor-pointer shrink-0"
+                >
+                  Save Now
+                </button>
+              </div>
+            )}
+
             {/* Pass Rate Bar & Counters */}
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
@@ -419,7 +560,7 @@ export function RunnerTab({
                   <span className="text-zinc-400">Not Run {summary.summaryNotRun}</span>
                 </div>
                 <span className="font-bold text-[#3730A3]">
-                  Pass Rate: {summary.passRate}% ({executedCount}/{totalCases} executed)
+                  Pass Rate: {scoredCount > 0 ? `${summary.passRate}%` : '—'} ({scoredCount} scored · {executedCount}/{totalCases} executed)
                 </span>
               </div>
               <div className="h-2.5 w-full bg-stone-100 rounded-full overflow-hidden flex">

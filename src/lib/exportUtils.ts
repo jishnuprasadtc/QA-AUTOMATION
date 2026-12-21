@@ -179,6 +179,7 @@ export function exportStoryCasesToCsv(
     'EXPECTED RESULT',
     'ACTUAL RESULT',
     'CATEGORIES',
+    'RULE REFS',
     'PRIORITY',
     'EXECUTION MODE',
     'QA MENTOR NOTE',
@@ -192,6 +193,7 @@ export function exportStoryCasesToCsv(
     tc.expected_result,
     tc.actual_result || '',
     tc.categories && tc.categories.length > 0 ? tc.categories.join(', ') : tc.category,
+    tc.rule_refs && tc.rule_refs.length > 0 ? tc.rule_refs.join(', ') : '',
     tc.priority,
     tc.execution_mode === 'automatable' ? 'Automatable' : 'Manual',
     tc.qa_mentor_tip,
@@ -207,7 +209,7 @@ export function exportStoryCasesToPdf(
   sharedSetup?: string
 ): void {
   const headers = [
-    'ID',
+    'ID / Rules',
     'Section',
     'Description',
     'Procedure',
@@ -218,9 +220,11 @@ export function exportStoryCasesToPdf(
     'Priority / Mode',
   ];
   // Total = 777.89 pt (A4 landscape 841.89 - 64 margins)
-  const columnWidths = [46, 68, 108, 134, 92, 140, 48, 84, 57];
+  const columnWidths = [48, 66, 108, 134, 92, 140, 48, 84, 57];
   const rows = cases.map((tc) => [
-    tc.test_id,
+    tc.rule_refs && tc.rule_refs.length > 0
+      ? `${tc.test_id}\n[${tc.rule_refs.join(', ')}]`
+      : tc.test_id,
     tc.section,
     tc.description,
     tc.procedure,

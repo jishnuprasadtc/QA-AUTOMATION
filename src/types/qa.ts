@@ -92,9 +92,22 @@ export interface StagedStoryTestCase {
   actual_result: string;
   category: string;
   categories?: string[];
+  rule_refs?: string[];
   execution_mode?: 'manual' | 'automatable';
   priority: 'High' | 'Medium' | 'Low';
   qa_mentor_tip: string;
+}
+
+export interface BusinessRuleItem {
+  id: string;
+  rule: string;
+  category: string;
+}
+
+export interface RegressionTargetItem {
+  id: string;
+  feature: string;
+  risk: string;
 }
 
 export interface CategoryCoverageItem {
@@ -103,11 +116,29 @@ export interface CategoryCoverageItem {
   status: 'covered' | 'partial' | 'missing';
 }
 
+export interface TraceabilityReport {
+  totalRules: number;
+  coveredRules: number;
+  uncoveredRuleIds: string[];
+  totalRegressionItems: number;
+  coveredRegressionItems: number;
+  uncoveredRegressionIds: string[];
+}
+
+export interface UniquenessReport {
+  generatedCount: number;
+  uniqueCount: number;
+  mergedDuplicates: number;
+  duplicatesList: string[];
+}
+
 export interface StoryRequirementAnalysis {
   sharedSetup: string;
   applicableCategories: string[];
   businessRulesAndStates: string[];
   regressionAreas: string[];
+  businessRules?: BusinessRuleItem[];
+  regressionItems?: RegressionTargetItem[];
   integrationsAndHardware: string[];
   securityAndRoles: string[];
   uiAndErrorRisks: string[];

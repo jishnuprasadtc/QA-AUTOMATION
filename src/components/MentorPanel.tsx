@@ -42,6 +42,8 @@ import type {
   StagedStoryTestCase,
   StagedSuggestion,
   StoryRequirementAnalysis,
+  TraceabilityReport,
+  UniquenessReport,
 } from '../types/qa';
 import {
   exportStoryCasesToCsv,
@@ -91,6 +93,8 @@ interface MentorPanelProps {
   // User Story test case generation state
   storyCases: StagedStoryTestCase[];
   storyAnalysis?: StoryRequirementAnalysis | null;
+  storyTraceability?: TraceabilityReport | null;
+  storyUniqueness?: UniquenessReport | null;
   isStoryLoading: boolean;
   storyError: string | null;
   isStorySuggesting: boolean;
@@ -100,6 +104,7 @@ interface MentorPanelProps {
   onGenerateFromStory: (params: {
     userStory: string;
     acceptanceCriteria: string;
+    regressionScope?: string;
     moduleName: string;
     idPrefix: string;
     startNumber: number;
@@ -329,6 +334,8 @@ export function MentorPanel({
   onCommitFillTestData,
   storyCases,
   storyAnalysis = null,
+  storyTraceability = null,
+  storyUniqueness = null,
   isStoryLoading,
   storyError,
   isStorySuggesting,
@@ -387,6 +394,7 @@ export function MentorPanel({
   const [storyFileNotice, setStoryFileNotice] = useState<string | null>(null);
   const [userStory, setUserStory] = useState('');
   const [acceptanceCriteria, setAcceptanceCriteria] = useState('');
+  const [regressionScope, setRegressionScope] = useState('');
   const [moduleName, setModuleName] = useState('');
   const [idPrefixOverride, setIdPrefixOverride] = useState<string | null>(null);
   const [startNumOverride, setStartNumOverride] = useState<number | null>(null);
@@ -523,6 +531,36 @@ export function MentorPanel({
   const missingDims = liveCoverageReport.filter((c) => c.count === 0).map((c) => c.category);
   const automatableCount = storyCases.filter((c) => c.execution_mode === 'automatable').length;
   const manualCount = storyCases.length - automatableCount;
+
+  // Live traceability recomputation from Stage 1 BR-XX & REG-XX lists + current storyCases
+  const liveTraceability: TraceabilityReport | null = (() => {
+    const rules = storyAnalysis?.businessRules || [];
+    const regItems = storyAnalysis?.regressionItems || [];
+    if (rules.length === 0 && regItems.length === 0) return storyTraceability;
+    const refsPresent = new Set<string>();
+    for (const tc of storyCases) {
+      for (const r of tc.rule_refs || []) {
+        const clean = String(r || '').trim().toUpperCase();
+        if (clean) refsPresent.add(clean);
+      }
+    }
+    const uncoveredRuleIds = rules
+      .filter((r) => !refsPresent.has(r.id.toUpperCase()))
+      .map((r) => r.id.toUpperCase());
+    const uncoveredRegressionIds = regItems
+      .filter((r) => !refsPresent.has(r.id.toUpperCase()))
+      .map((r) => r.id.toUpperCase());
+    return {
+      totalRules: rules.length,
+      coveredRules: rules.length - uncoveredRuleIds.length,
+      uncoveredRuleIds,
+      totalRegressionItems: regItems.length,
+      coveredRegressionItems: regItems.length - uncoveredRegressionIds.length,
+      uncoveredRegressionIds,
+    };
+  })();
+  const missingRuleIds = liveTraceability?.uncoveredRuleIds || [];
+  const missingRegIds = liveTraceability?.uncoveredRegressionIds || [];
   const devCases = devExplanation?.testCases || [];
   const selectedDevCount = devCases.filter((c) => c.selected).length;
 
@@ -1019,6 +1057,20 @@ export function MentorPanel({
                 />
               </div>
 
+              <div className="space-y-1">
+                <label htmlFor="regression-scope-input" className="block text-xs font-medium text-slate-700">
+                  Existing Features to Protect / Regression Scope <span className="text-slate-400 font-normal">(Optional)</span>
+                </label>
+                <input
+                  id="regression-scope-input"
+                  type="text"
+                  value={regressionScope}
+                  onChange={(e) => setRegressionScope(e.target.value)}
+                  placeholder="e.g. Meal QR, other Hostel Admit Settings, My Requests list for non-enabled hostels"
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-400"
+                />
+              </div>
+
               <div
                 className={`grid grid-cols-1 ${
                   isExpanded ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
@@ -1161,6 +1213,7 @@ export function MentorPanel({
                     onGenerateFromStory({
                       userStory,
                       acceptanceCriteria,
+                      regressionScope: regressionScope.trim() || undefined,
                       moduleName,
                       idPrefix: effectivePrefix,
                       startNumber: effectiveStartNum,
@@ -1274,6 +1327,50 @@ export function MentorPanel({
                       </span>
                     </div>
 
+                    {/* 3-Metric Quality Gate Bar */}
+                    <div className="grid grid-cols-3 gap-1.5 pb-1.5 border-b border-stone-100">
+                      <div
+                        className={`px-2 py-1.5 rounded border text-[11px] ${
+                          liveTraceability && liveTraceability.totalRules > 0
+                            ? liveTraceability.uncoveredRuleIds.length === 0
+                              ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                              : 'bg-amber-50/70 border-amber-200 text-amber-900'
+                            : 'bg-slate-50 border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <div className="text-[10px] opacity-75">Business Rules</div>
+                        <div className="font-mono font-semibold tabular-nums">
+                          {liveTraceability && liveTraceability.totalRules > 0
+                            ? `${liveTraceability.coveredRules}/${liveTraceability.totalRules} covered`
+                            : 'Auto-tracked'}
+                        </div>
+                      </div>
+                      <div
+                        className={`px-2 py-1.5 rounded border text-[11px] ${
+                          liveTraceability && liveTraceability.totalRegressionItems > 0
+                            ? liveTraceability.uncoveredRegressionIds.length === 0
+                              ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                              : 'bg-rose-50/70 border-rose-200 text-rose-900'
+                            : 'bg-slate-50 border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <div className="text-[10px] opacity-75">Regression</div>
+                        <div className="font-mono font-semibold tabular-nums">
+                          {liveTraceability && liveTraceability.totalRegressionItems > 0
+                            ? `${liveTraceability.coveredRegressionItems}/${liveTraceability.totalRegressionItems} covered`
+                            : `${liveCoverageReport.find((c) => c.category === 'Regression Testing')?.count || 0} cases`}
+                        </div>
+                      </div>
+                      <div className="px-2 py-1.5 rounded border text-[11px] bg-emerald-50/70 border-emerald-200 text-emerald-900">
+                        <div className="text-[10px] opacity-75">Uniqueness</div>
+                        <div className="font-mono font-semibold tabular-nums">
+                          {storyUniqueness && storyUniqueness.mergedDuplicates > 0
+                            ? `100% (${storyUniqueness.mergedDuplicates} merged)`
+                            : '100% unique'}
+                        </div>
+                      </div>
+                    </div>
+
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                       {liveCoverageReport.map((item) => (
                         <div
@@ -1294,24 +1391,49 @@ export function MentorPanel({
                       ))}
                     </div>
 
-                    {missingDims.length > 0 && (
+                    {(missingDims.length > 0 || missingRuleIds.length > 0 || missingRegIds.length > 0) && (
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-stone-100">
                         <span className="text-[11px] text-rose-700">
-                          Missing: {missingDims.map((d) => d.replace(' Testing', '')).join(', ')}
+                          {[
+                            missingRuleIds.length > 0 ? `Rules: ${missingRuleIds.join(', ')}` : '',
+                            missingRegIds.length > 0 ? `Regression: ${missingRegIds.join(', ')}` : '',
+                            missingDims.length > 0
+                              ? `Categories: ${missingDims.map((d) => d.replace(' Testing', '')).join(', ')}`
+                              : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
                         </span>
                         <button
                           type="button"
                           disabled={isStorySuggesting}
-                          onClick={() =>
+                          onClick={() => {
+                            const missingRuleDetails = (storyAnalysis?.businessRules || [])
+                              .filter((r) => missingRuleIds.includes(r.id.toUpperCase()))
+                              .map((r) => `${r.id}: ${r.rule}`);
+                            const missingRegDetails = (storyAnalysis?.regressionItems || [])
+                              .filter((r) => missingRegIds.includes(r.id.toUpperCase()))
+                              .map((r) => `${r.id}: ${r.feature} (${r.risk})`);
+                            const promptParts = [
+                              missingRuleDetails.length > 0
+                                ? `Uncovered Business Rules (tag exact rule_refs): ${missingRuleDetails.join('; ')}.`
+                                : '',
+                              missingRegDetails.length > 0
+                                ? `Uncovered Regression Targets (tag exact rule_refs): ${missingRegDetails.join('; ')}.`
+                                : '',
+                              missingDims.length > 0
+                                ? `Missing QA testing categories: ${missingDims.join(', ')}.`
+                                : '',
+                            ].filter(Boolean);
                             onApplyStorySuggestion({
                               userStory,
                               acceptanceCriteria,
                               moduleName,
                               idPrefix: effectivePrefix,
-                              userSuggestion: `Fill the missing QA testing categories with concrete, non-duplicate atomic test cases covering: ${missingDims.join(', ')}. Include exact boundaries, regression on adjacent features, separate channel/integration checks, concurrency for both primary and secondary actions, and error recovery where applicable.`,
+                              userSuggestion: `Fill ONLY the missing unique atomic test cases without duplicating existing ones. ${promptParts.join(' ')}`,
                               mode: 'append',
-                            })
-                          }
+                            });
+                          }}
                           className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-[#3730A3] rounded hover:bg-[#312E81] disabled:opacity-40 cursor-pointer whitespace-nowrap"
                         >
                           <Sparkles className="w-3 h-3" />
@@ -1620,6 +1742,11 @@ export function MentorPanel({
                               ? tc.categories.map((c) => c.replace(' Testing', '')).join(' · ')
                               : tc.category}{' '}
                             · {tc.priority} · {tc.execution_mode === 'automatable' ? 'Auto' : 'Manual'}
+                            {tc.rule_refs && tc.rule_refs.length > 0 && (
+                              <span className="ml-1.5 font-mono text-[10px] font-semibold text-[#3730A3]">
+                                [{tc.rule_refs.join(', ')}]
+                              </span>
+                            )}
                           </span>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">

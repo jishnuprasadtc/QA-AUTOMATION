@@ -93,12 +93,22 @@ function normalizeStoryCases(
       : [];
     const primaryCategory =
       (item.category && String(item.category).trim()) || categories[0] || 'Functional Testing';
+    const ruleRefs = Array.isArray(item.rule_refs)
+      ? Array.from(
+          new Set(
+            item.rule_refs
+              .map((r) => String(r || '').trim().toUpperCase())
+              .filter(Boolean)
+          )
+        )
+      : [];
     const executionMode: 'manual' | 'automatable' =
       item.execution_mode === 'automatable' ? 'automatable' : 'manual';
     return {
       ...item,
       category: primaryCategory,
       categories,
+      rule_refs: ruleRefs,
       execution_mode: executionMode,
       actual_result: item.actual_result ?? '',
       priority:
@@ -115,12 +125,15 @@ export interface GeneratedStoryBundle {
   testCases: StagedStoryTestCase[];
   analysis: import('../types/qa').StoryRequirementAnalysis | null;
   coverageReport: import('../types/qa').CategoryCoverageItem[];
+  traceabilityReport: import('../types/qa').TraceabilityReport | null;
+  uniquenessReport: import('../types/qa').UniquenessReport | null;
   analyzedFiles?: string[];
 }
 
 export async function requestUserStoryTestCases(payload: {
   userStory: string;
   acceptanceCriteria: string;
+  regressionScope?: string;
   moduleName: string;
   idPrefix: string;
   startNumber: number;
@@ -133,12 +146,16 @@ export async function requestUserStoryTestCases(payload: {
     testCases: Array<Omit<StagedStoryTestCase, 'localId' | 'selected' | 'actual_result'>>;
     analysis?: import('../types/qa').StoryRequirementAnalysis | null;
     coverageReport?: import('../types/qa').CategoryCoverageItem[];
+    traceabilityReport?: import('../types/qa').TraceabilityReport | null;
+    uniquenessReport?: import('../types/qa').UniquenessReport | null;
   }>('/api/qa/from-user-story', payload);
 
   return {
     testCases: normalizeStoryCases(data.testCases || [], 'story'),
     analysis: data.analysis ?? null,
     coverageReport: Array.isArray(data.coverageReport) ? data.coverageReport : [],
+    traceabilityReport: data.traceabilityReport ?? null,
+    uniquenessReport: data.uniquenessReport ?? null,
   };
 }
 
@@ -146,6 +163,7 @@ export async function requestTestCasesFromDocuments(payload: {
   files: File[];
   userStory: string;
   acceptanceCriteria: string;
+  regressionScope?: string;
   moduleName: string;
   idPrefix: string;
   startNumber: number;
@@ -160,6 +178,9 @@ export async function requestTestCasesFromDocuments(payload: {
   }
   formData.append('userStory', payload.userStory);
   formData.append('acceptanceCriteria', payload.acceptanceCriteria);
+  if (payload.regressionScope) {
+    formData.append('regressionScope', payload.regressionScope);
+  }
   formData.append('moduleName', payload.moduleName);
   formData.append('idPrefix', payload.idPrefix);
   formData.append('startNumber', String(payload.startNumber));
@@ -186,6 +207,8 @@ export async function requestTestCasesFromDocuments(payload: {
     testCases: normalizeStoryCases(data.testCases || [], 'story-doc'),
     analysis: data.analysis ?? null,
     coverageReport: Array.isArray(data.coverageReport) ? data.coverageReport : [],
+    traceabilityReport: data.traceabilityReport ?? null,
+    uniquenessReport: data.uniquenessReport ?? null,
     analyzedFiles: Array.isArray(data.analyzedFiles) ? data.analyzedFiles : [],
   };
 }
@@ -199,7 +222,11 @@ export async function requestStoryPostSuggestion(payload: {
   existingCases: StagedStoryTestCase[];
   userSuggestion: string;
   mode: 'append' | 'refine';
-}): Promise<{ summary: string; testCases: StagedStoryTestCase[] }> {
+}): Promise<{
+  summary: string;
+  testCases: StagedStoryTestCase[];
+  uniquenessReport: import('../types/qa').UniquenessReport | null;
+}> {
   const data = await postJson<{
     summary: string;
     testCases: Array<
@@ -207,11 +234,13 @@ export async function requestStoryPostSuggestion(payload: {
         actual_result?: string;
       }
     >;
+    uniquenessReport?: import('../types/qa').UniquenessReport | null;
   }>('/api/qa/story-suggestions', payload);
 
   return {
     summary: data.summary || '',
     testCases: normalizeStoryCases(data.testCases || [], 'story-sugg'),
+    uniquenessReport: data.uniquenessReport ?? null,
   };
 }
 

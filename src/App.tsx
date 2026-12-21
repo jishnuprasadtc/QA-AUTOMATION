@@ -320,6 +320,8 @@ export default function App() {
   // Feature 4: Create Test Cases from User Story
   const [storyCases, setStoryCases] = useState<StagedStoryTestCase[]>([]);
   const [storyAnalysis, setStoryAnalysis] = useState<import('./types/qa').StoryRequirementAnalysis | null>(null);
+  const [storyTraceability, setStoryTraceability] = useState<import('./types/qa').TraceabilityReport | null>(null);
+  const [storyUniqueness, setStoryUniqueness] = useState<import('./types/qa').UniquenessReport | null>(null);
   const [isStoryLoading, setIsStoryLoading] = useState(false);
   const [storyError, setStoryError] = useState<string | null>(null);
   const [isStorySuggesting, setIsStorySuggesting] = useState(false);
@@ -2099,6 +2101,7 @@ export default function App() {
   const handleGenerateFromStory = async (params: {
     userStory: string;
     acceptanceCriteria: string;
+    regressionScope?: string;
     moduleName: string;
     idPrefix: string;
     startNumber: number;
@@ -2113,10 +2116,18 @@ export default function App() {
     setReauthPrompt(null);
     try {
       if (params.files && params.files.length > 0) {
-        const { testCases, analysis, coverageReport, analyzedFiles } = await requestTestCasesFromDocuments({
+        const {
+          testCases,
+          analysis,
+          coverageReport,
+          traceabilityReport,
+          uniquenessReport,
+          analyzedFiles,
+        } = await requestTestCasesFromDocuments({
           files: params.files,
           userStory: params.userStory,
           acceptanceCriteria: params.acceptanceCriteria,
+          regressionScope: params.regressionScope,
           moduleName: params.moduleName,
           idPrefix: params.idPrefix,
           startNumber: params.startNumber,
@@ -2127,27 +2138,53 @@ export default function App() {
         });
         setStoryCases(testCases);
         setStoryAnalysis(analysis);
+        setStoryTraceability(traceabilityReport);
+        setStoryUniqueness(uniquenessReport);
         setIsMentorExpanded(true);
         const coveredCount = coverageReport.filter((c) => c.count > 0).length;
+        const ruleSummary =
+          traceabilityReport && traceabilityReport.totalRules > 0
+            ? ` · ${traceabilityReport.coveredRules}/${traceabilityReport.totalRules} rules`
+            : '';
+        const dedupeSummary =
+          uniquenessReport && uniquenessReport.mergedDuplicates > 0
+            ? ` · ${uniquenessReport.mergedDuplicates} duplicate(s) merged`
+            : '';
         const fileSummary = analyzedFiles.length > 0 ? analyzedFiles.join(', ') : `${params.files.length} file(s)`;
         pushToast(
           'success',
-          `Generated ${testCases.length} test case${testCases.length === 1 ? '' : 's'} (${coveredCount}/12 categories)`,
-          `Analyzed: ${fileSummary}. Review the coverage scorecard, export CSV/PDF, or save to Google Sheets.`
+          `Generated ${testCases.length} unique test case${testCases.length === 1 ? '' : 's'} (${coveredCount}/12 categories${ruleSummary})`,
+          `Analyzed: ${fileSummary}${dedupeSummary}. Review the quality gate bar, export CSV/PDF, or save to Google Sheets.`
         );
       } else {
-        const { testCases, analysis, coverageReport } = await requestUserStoryTestCases({
+        const {
+          testCases,
+          analysis,
+          coverageReport,
+          traceabilityReport,
+          uniquenessReport,
+        } = await requestUserStoryTestCases({
           ...params,
           existingHeaders: sheetRows[0] || [],
         });
         setStoryCases(testCases);
         setStoryAnalysis(analysis);
+        setStoryTraceability(traceabilityReport);
+        setStoryUniqueness(uniquenessReport);
         setIsMentorExpanded(true);
         const coveredCount = coverageReport.filter((c) => c.count > 0).length;
+        const ruleSummary =
+          traceabilityReport && traceabilityReport.totalRules > 0
+            ? ` · ${traceabilityReport.coveredRules}/${traceabilityReport.totalRules} rules`
+            : '';
+        const dedupeSummary =
+          uniquenessReport && uniquenessReport.mergedDuplicates > 0
+            ? ` · ${uniquenessReport.mergedDuplicates} duplicate(s) merged`
+            : '';
         pushToast(
           'info',
-          `Generated ${testCases.length} test case${testCases.length === 1 ? '' : 's'} (${coveredCount}/12 categories)`,
-          'Saved to your workspace. Check the 12-category scorecard, export CSV/PDF, or save to Google Sheets.'
+          `Generated ${testCases.length} unique test case${testCases.length === 1 ? '' : 's'} (${coveredCount}/12 categories${ruleSummary})`,
+          `Saved to your workspace${dedupeSummary}. Check the quality gate bar, export CSV/PDF, or save to Google Sheets.`
         );
       }
     } catch (err: any) {
@@ -2183,14 +2220,16 @@ export default function App() {
 
       if (params.mode === 'refine') {
         setStoryCases(result.testCases);
+        if (result.uniquenessReport) setStoryUniqueness(result.uniquenessReport);
         setStorySuggestionNote(
-          result.summary || `Refined suite to ${result.testCases.length} test cases.`
+          result.summary || `Refined suite to ${result.testCases.length} unique test cases.`
         );
       } else {
         setStoryCases((prev) => [...prev, ...result.testCases]);
+        if (result.uniquenessReport) setStoryUniqueness(result.uniquenessReport);
         setStorySuggestionNote(
           result.summary ||
-            `Added ${result.testCases.length} suggested test case${result.testCases.length === 1 ? '' : 's'}.`
+            `Added ${result.testCases.length} unique test case${result.testCases.length === 1 ? '' : 's'}.`
         );
       }
     } catch (err: any) {
@@ -3308,6 +3347,8 @@ export default function App() {
           onCommitFillTestData={handleCommitFillTestData}
           storyCases={storyCases}
           storyAnalysis={storyAnalysis}
+          storyTraceability={storyTraceability}
+          storyUniqueness={storyUniqueness}
           isStoryLoading={isStoryLoading}
           storyError={storyError}
           isStorySuggesting={isStorySuggesting}

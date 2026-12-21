@@ -1145,11 +1145,41 @@ const STANDARD_QA_CATEGORIES_12 = [
   'Error Handling Testing',
 ] as const;
 
+interface BusinessRulePayload {
+  id: string;
+  rule: string;
+  category: string;
+}
+
+interface RegressionItemPayload {
+  id: string;
+  feature: string;
+  risk: string;
+}
+
+interface TraceabilityReportPayload {
+  totalRules: number;
+  coveredRules: number;
+  uncoveredRuleIds: string[];
+  totalRegressionItems: number;
+  coveredRegressionItems: number;
+  uncoveredRegressionIds: string[];
+}
+
+interface UniquenessReportPayload {
+  generatedCount: number;
+  uniqueCount: number;
+  mergedDuplicates: number;
+  duplicatesList: string[];
+}
+
 interface StoryRequirementAnalysisPayload {
   sharedSetup: string;
   applicableCategories: string[];
   businessRulesAndStates: string[];
   regressionAreas: string[];
+  businessRules?: BusinessRulePayload[];
+  regressionItems?: RegressionItemPayload[];
   integrationsAndHardware: string[];
   securityAndRoles: string[];
   uiAndErrorRisks: string[];
@@ -1220,6 +1250,290 @@ function buildServerCoverageReport(
   });
 }
 
+const SIMILARITY_STOP_WORDS = new Set([
+  'verify', 'that', 'the', 'system', 'should', 'must', 'shall', 'user', 'users',
+  'able', 'for', 'with', 'when', 'from', 'into', 'this', 'their', 'they', 'are',
+  'was', 'were', 'and', 'not', 'but', 'can', 'cannot', 'will', 'would', 'after',
+  'before', 'during', 'does', 'done', 'using', 'via', 'all', 'any', 'has', 'have',
+  'had', 'its', 'also', 'only', 'check', 'ensure', 'test', 'case', 'properly',
+  'correctly', 'successfully', 'valid', 'invalid', 'error', 'message', 'display',
+  'displays', 'show', 'shows', 'shown', 'appears', 'appear',
+]);
+
+function normalizeTokensForSimilarity(text: string): string[] {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 2 && !SIMILARITY_STOP_WORDS.has(tok));
+}
+
+function jaccardSimilarity(tokensA: string[], tokensB: string[]): number {
+  if (tokensA.length === 0 || tokensB.length === 0) return 0;
+  const setA = new Set(tokensA);
+  const setB = new Set(tokensB);
+  let intersection = 0;
+  for (const t of setA) {
+    if (setB.has(t)) intersection++;
+  }
+  const union = setA.size + setB.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+}
+
+function normalizeRuleRefList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return Array.from(
+    new Set(
+      raw
+        .map((r) => String(r || '').trim().toUpperCase())
+        .filter((r) => /^[A-Z]+-\d+$/.test(r))
+    )
+  );
+}
+
+function mergeTwoCases(
+  keeper: Record<string, unknown>,
+  dup: Record<string, unknown>
+): Record<string, unknown> {
+  const keeperCats = Array.isArray(keeper.categories) ? keeper.categories.map(String) : [];
+  const dupCats = Array.isArray(dup.categories) ? dup.categories.map(String) : [];
+  const mergedCats = Array.from(
+    new Set([...keeperCats, ...dupCats].map((c) => c.trim()).filter(Boolean))
+  );
+
+  const mergedRefs = Array.from(
+    new Set([
+      ...normalizeRuleRefList(keeper.rule_refs),
+      ...normalizeRuleRefList(dup.rule_refs),
+    ])
+  );
+
+  const pickRicher = (a: unknown, b: unknown) =>
+    String(b || '').trim().length > String(a || '').trim().length ? b : a;
+
+  return {
+    ...keeper,
+    procedure: pickRicher(keeper.procedure, dup.procedure),
+    test_data: pickRicher(keeper.test_data, dup.test_data),
+    expected_result: pickRicher(keeper.expected_result, dup.expected_result),
+    qa_mentor_tip: pickRicher(keeper.qa_mentor_tip, dup.qa_mentor_tip),
+    categories: mergedCats.length > 0 ? mergedCats : keeper.categories,
+    rule_refs: mergedRefs,
+  };
+}
+
+function deduplicateTestCases(
+  candidates: Array<Record<string, unknown>>,
+  prefix: string,
+  startNum: number,
+  existingReferenceCases: Array<Record<string, unknown>> = []
+): {
+  uniqueCases: Array<Record<string, unknown>>;
+  uniquenessReport: UniquenessReportPayload;
+} {
+  const kept: Array<{
+    tc: Record<string, unknown>;
+    descTokens: string[];
+    fullTokens: string[];
+    descKey: string;
+  }> = [];
+
+  const refEntries = existingReferenceCases.map((tc) => {
+    const desc = String(tc.description || '');
+    const expected = String(tc.expected_result || '');
+    const descTokens = normalizeTokensForSimilarity(desc);
+    return {
+      tc,
+      descTokens,
+      fullTokens: normalizeTokensForSimilarity(`${desc} ${expected}`),
+      descKey: descTokens.join(' '),
+    };
+  });
+
+  const duplicatesList: string[] = [];
+
+  for (const rawTc of candidates) {
+    const tc: Record<string, unknown> = {
+      ...rawTc,
+      rule_refs: normalizeRuleRefList(rawTc.rule_refs),
+    };
+    const desc = String(tc.description || '').trim();
+    const expected = String(tc.expected_result || '').trim();
+    const descTokens = normalizeTokensForSimilarity(desc);
+    const fullTokens = normalizeTokensForSimilarity(`${desc} ${expected}`);
+    const descKey = descTokens.join(' ');
+
+    if (!desc && !String(tc.procedure || '').trim()) {
+      continue;
+    }
+
+    // Check against pre-existing reference cases (used in append mode)
+    const matchedRef = refEntries.find((ref) => {
+      if (descKey && ref.descKey && descKey === ref.descKey) return true;
+      const dSim = jaccardSimilarity(descTokens, ref.descTokens);
+      const fSim = jaccardSimilarity(fullTokens, ref.fullTokens);
+      return dSim >= 0.78 || fSim >= 0.72;
+    });
+    if (matchedRef) {
+      duplicatesList.push(
+        `Skipped duplicate of ${String(matchedRef.tc.test_id || 'existing case')}: "${desc.slice(0, 72)}"`
+      );
+      continue;
+    }
+
+    // Check against already kept cases in current batch
+    const matchIdx = kept.findIndex((k) => {
+      if (descKey && k.descKey && descKey === k.descKey) return true;
+      const dSim = jaccardSimilarity(descTokens, k.descTokens);
+      const fSim = jaccardSimilarity(fullTokens, k.fullTokens);
+      return dSim >= 0.78 || fSim >= 0.72;
+    });
+
+    if (matchIdx >= 0) {
+      const target = kept[matchIdx];
+      duplicatesList.push(
+        `Merged duplicate "${desc.slice(0, 64)}" into "${String(target.tc.description || '').slice(0, 56)}"`
+      );
+      target.tc = mergeTwoCases(target.tc, tc);
+      target.descTokens = normalizeTokensForSimilarity(String(target.tc.description || ''));
+      target.fullTokens = normalizeTokensForSimilarity(
+        `${target.tc.description || ''} ${target.tc.expected_result || ''}`
+      );
+      target.descKey = target.descTokens.join(' ');
+    } else {
+      kept.push({ tc, descTokens, fullTokens, descKey });
+    }
+  }
+
+  const uniqueCases = kept.map((entry, idx) => ({
+    ...entry.tc,
+    test_id: `${prefix}${String(startNum + idx).padStart(3, '0')}`,
+  }));
+
+  return {
+    uniqueCases,
+    uniquenessReport: {
+      generatedCount: candidates.length,
+      uniqueCount: uniqueCases.length,
+      mergedDuplicates: Math.max(0, candidates.length - uniqueCases.length),
+      duplicatesList: duplicatesList.slice(0, 12),
+    },
+  };
+}
+
+function buildTraceabilityReport(
+  analysis: StoryRequirementAnalysisPayload,
+  cases: Array<Record<string, unknown>>
+): TraceabilityReportPayload {
+  const rules = Array.isArray(analysis.businessRules) ? analysis.businessRules : [];
+  const regItems = Array.isArray(analysis.regressionItems) ? analysis.regressionItems : [];
+
+  const allRuleRefs = new Set<string>();
+  const caseTokenSets = cases.map((tc) => ({
+    refs: new Set(normalizeRuleRefList(tc.rule_refs)),
+    tokens: new Set(
+      normalizeTokensForSimilarity(
+        `${tc.section || ''} ${tc.description || ''} ${tc.procedure || ''} ${tc.expected_result || ''}`
+      )
+    ),
+  }));
+
+  for (const c of caseTokenSets) {
+    for (const r of c.refs) allRuleRefs.add(r);
+  }
+
+  const isTargetCovered = (id: string, text: string): boolean => {
+    const normalizedId = id.trim().toUpperCase();
+    if (allRuleRefs.has(normalizedId)) return true;
+
+    // Conservative token fallback only when explicit rule_ref wasn't attached
+    const targetTokens = normalizeTokensForSimilarity(text);
+    if (targetTokens.length < 2) return false;
+    return caseTokenSets.some((c) => {
+      if (c.refs.size > 0) return false; // trust explicit refs when present
+      let hits = 0;
+      for (const t of targetTokens) {
+        if (c.tokens.has(t)) hits++;
+      }
+      return hits / targetTokens.length >= 0.6;
+    });
+  };
+
+  const uncoveredRuleIds: string[] = [];
+  for (const rule of rules) {
+    if (!isTargetCovered(rule.id, rule.rule)) {
+      uncoveredRuleIds.push(rule.id.trim().toUpperCase());
+    }
+  }
+
+  const uncoveredRegressionIds: string[] = [];
+  for (const reg of regItems) {
+    if (!isTargetCovered(reg.id, `${reg.feature} ${reg.risk}`)) {
+      uncoveredRegressionIds.push(reg.id.trim().toUpperCase());
+    }
+  }
+
+  return {
+    totalRules: rules.length,
+    coveredRules: rules.length - uncoveredRuleIds.length,
+    uncoveredRuleIds,
+    totalRegressionItems: regItems.length,
+    coveredRegressionItems: regItems.length - uncoveredRegressionIds.length,
+    uncoveredRegressionIds,
+  };
+}
+
+function buildTestCaseItemSchema() {
+  return {
+    type: Type.OBJECT,
+    properties: {
+      test_id: { type: Type.STRING },
+      section: { type: Type.STRING, description: 'Grouped logical section, e.g. "A. Settings" or "E. Regression".' },
+      description: { type: Type.STRING, description: 'Clear unique "Verify that ..." description.' },
+      procedure: { type: Type.STRING, description: 'Numbered atomic steps separated by \\n.' },
+      test_data: { type: Type.STRING, description: 'Concrete sample test data values.' },
+      expected_result: { type: Type.STRING, description: 'Observable expected outcome using "should".' },
+      category: { type: Type.STRING, description: 'Primary testing category from the 12 standard categories.' },
+      categories: {
+        type: Type.ARRAY,
+        items: { type: Type.STRING },
+        description: 'All applicable categories from the 12 standard testing dimensions.',
+      },
+      rule_refs: {
+        type: Type.ARRAY,
+        items: { type: Type.STRING },
+        description: 'Exact Stage 1 IDs verified by this case, e.g. ["BR-01", "BR-03"] or ["REG-02"].',
+      },
+      execution_mode: {
+        type: Type.STRING,
+        description: 'Must be "automatable" or "manual".',
+      },
+      priority: {
+        type: Type.STRING,
+        description: 'Must be one of: High, Medium, Low.',
+      },
+      qa_mentor_tip: {
+        type: Type.STRING,
+        description: 'Short note on the exact defect this test case catches.',
+      },
+    },
+    required: [
+      'test_id',
+      'section',
+      'description',
+      'procedure',
+      'test_data',
+      'expected_result',
+      'category',
+      'categories',
+      'rule_refs',
+      'execution_mode',
+      'priority',
+      'qa_mentor_tip',
+    ],
+  };
+}
+
 async function runTwoStepSeniorQaGeneration(
   ai: GoogleGenAI,
   params: {
@@ -1228,6 +1542,7 @@ async function runTwoStepSeniorQaGeneration(
     moduleName: string;
     userStory: string;
     acceptanceCriteria: string;
+    regressionScope?: string;
     extraContextText?: string;
     coverageAreas: string[];
     prefix: string;
@@ -1239,37 +1554,44 @@ async function runTwoStepSeniorQaGeneration(
   analysis: StoryRequirementAnalysisPayload;
   testCases: Array<Record<string, unknown>>;
   coverageReport: CoverageReportItem[];
+  traceabilityReport: TraceabilityReportPayload;
+  uniquenessReport: UniquenessReportPayload;
 }> {
   const effectiveAreas =
     params.coverageAreas.length > 0
       ? params.coverageAreas
       : [...STANDARD_QA_CATEGORIES_12, 'Data & Audit Testing'];
 
-  // ---------- STAGE 1: Requirement & Risk Analysis ----------
+  // ---------- STAGE 1: Requirement, Business-Rule & Regression Blueprint ----------
   const analysisPrompt = `You are a Principal QA Architect performing Stage 1 Requirement Analysis BEFORE writing test cases.
-Carefully inspect all provided requirements, documents, acceptance criteria, and notes.
+Carefully inspect EVERY sentence of the provided user story, documents, acceptance criteria, and regression scope.
 
 Source: ${params.sourceLabel}
 Module / Feature: ${params.moduleName || 'Derived from requirements'}
 ${params.userStory ? `User Story:\n${params.userStory}\n` : ''}
 ${params.acceptanceCriteria ? `Acceptance Criteria / Business Rules:\n${params.acceptanceCriteria}\n` : ''}
+${params.regressionScope ? `Existing Features / Regression Scope Explicitly Named by QA:\n${params.regressionScope}\n` : ''}
 ${params.extraContextText || ''}
 Target Testing Dimensions: ${effectiveAreas.join(', ')}
 
-Analyze the requirements thoroughly and extract:
-1. sharedSetup: A concise reusable Setup / Preconditions block naming concrete test entities (e.g., enabled/disabled configs, default values, actors with exact roles/permissions, sample requests in Approved/Pending/Rejected/Other states, time windows).
-2. applicableCategories: Which of the 12 standard testing categories apply (Functional Testing, UI Testing, Positive Testing, Negative Testing, Validation Testing, Boundary Value Testing, Edge Case Testing, Security Testing, Regression Testing, Integration Testing, Compatibility Testing, Error Handling Testing).
-3. businessRulesAndStates: Every explicit business rule, lifecycle state transition (e.g., Exit -> Return -> Completed, Cancelled, Revoked, Expired), and time/grace window condition (explicitly include WITHIN grace, EXACT boundary, boundary -1/+1, OUTSIDE grace, and combined auto+manual remarks when applicable).
-4. regressionAreas: Existing adjacent modules, settings, QR/feature flows, or screens that share code/settings/tables with this feature and could break.
-5. integrationsAndHardware: External components, channels, APIs, database/audit tables, logging sinks (e.g., Kibana), camera/scanner, mobile app, file upload, or email integrations.
-6. securityAndRoles: Every distinct actor/permission check (no permission, wrong scope/branch/hostel, lower role calling privileged API, IDOR, token forgery/tampering, revoked mid-flow).
-7. uiAndErrorRisks: Slider scrolling/scroll-lock, button reset/Scan Next, two-tab isolation, stale approvals/session expiry, camera/mic cleanup on close/scan/navigate away, double-click/concurrent approvals for EVERY write action (not just the first step), network failure, 500 error, permission denial, and recovery.`;
+Extract a COMPLETE, ID-TRACKED blueprint so ZERO business rules or regression areas can be dropped:
+1. sharedSetup: A concise reusable Setup / Preconditions block naming concrete test entities (enabled/disabled configs, default values, actors with exact roles/permissions, sample requests in Approved/Pending/Rejected/Other states, time windows).
+2. applicableCategories: Which of the 12 standard testing categories apply.
+3. businessRules: Break EVERY individual acceptance criterion, condition, branch, toggle, state transition, grace/time window (WITHIN grace, EXACT boundary, OUTSIDE grace, combined auto+manual remarks), character limit, actor permission, IDOR, token/tamper check, revocation, expiry/stale approval, and concurrency requirement into its OWN atomic object with a sequential ID: BR-01, BR-02, BR-03, ... (Never lump multiple distinct rules into one BR-XX!)
+4. regressionItems: List EVERY existing adjacent module, setting, QR/feature flow, list screen, or shared workflow that could be broken (include EVERY item named in "Existing Features / Regression Scope" PLUS inferred adjacent screens/settings sharing the same config table/portal/API) with sequential IDs: REG-01, REG-02, REG-03, ... (Minimum 2–3 concrete regression items when the feature touches existing portals, settings, or workflows.)
+5. businessRulesAndStates: Short plain strings summarizing the key rules/states.
+6. regressionAreas: Short plain strings summarizing the regression targets.
+7. integrationsAndHardware: External components, channels, APIs, database/audit tables, logging sinks, camera/scanner, mobile app, file upload, or email integrations.
+8. securityAndRoles: Every distinct actor/permission/scope/revocation check.
+9. uiAndErrorRisks: Slider scrolling/scroll-lock, button reset/Scan Next, two-tab isolation, stale approvals, hardware cleanup, double-click/concurrent submit for EVERY write action, network failure, 500 error, permission denial, and recovery.`;
 
   let analysis: StoryRequirementAnalysisPayload = {
     sharedSetup: '',
     applicableCategories: [...STANDARD_QA_CATEGORIES_12],
     businessRulesAndStates: [],
     regressionAreas: [],
+    businessRules: [],
+    regressionItems: [],
     integrationsAndHardware: [],
     securityAndRoles: [],
     uiAndErrorRisks: [],
@@ -1283,13 +1605,37 @@ Analyze the requirements thoroughly and extract:
       config: {
         thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
         systemInstruction:
-          'You are a Principal QA Architect extracting complete requirement analysis, actors, state machines, boundaries, regression risks, integrations, and security rules before test case generation.',
+          'You are a Principal QA Architect extracting an exhaustive, ID-tracked blueprint of atomic business rules (BR-01, BR-02, ...) and concrete adjacent regression targets (REG-01, REG-02, ...) before test case authoring.',
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
           properties: {
             sharedSetup: { type: Type.STRING },
             applicableCategories: { type: Type.ARRAY, items: { type: Type.STRING } },
+            businessRules: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  id: { type: Type.STRING, description: 'Sequential ID like BR-01, BR-02' },
+                  rule: { type: Type.STRING, description: 'Single atomic testable business rule or branch' },
+                  category: { type: Type.STRING, description: 'Primary testing category' },
+                },
+                required: ['id', 'rule', 'category'],
+              },
+            },
+            regressionItems: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  id: { type: Type.STRING, description: 'Sequential ID like REG-01, REG-02' },
+                  feature: { type: Type.STRING, description: 'Existing unaffected feature/screen/setting' },
+                  risk: { type: Type.STRING, description: 'Why this existing feature could regress' },
+                },
+                required: ['id', 'feature', 'risk'],
+              },
+            },
             businessRulesAndStates: { type: Type.ARRAY, items: { type: Type.STRING } },
             regressionAreas: { type: Type.ARRAY, items: { type: Type.STRING } },
             integrationsAndHardware: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -1299,6 +1645,8 @@ Analyze the requirements thoroughly and extract:
           required: [
             'sharedSetup',
             'applicableCategories',
+            'businessRules',
+            'regressionItems',
             'businessRulesAndStates',
             'regressionAreas',
             'integrationsAndHardware',
@@ -1312,17 +1660,40 @@ Analyze the requirements thoroughly and extract:
       analysisRes.text,
       {}
     );
+    const normalizedRules: BusinessRulePayload[] = Array.isArray(parsedAnalysis.businessRules)
+      ? parsedAnalysis.businessRules
+          .map((item, idx) => ({
+            id: String(item?.id || `BR-${String(idx + 1).padStart(2, '0')}`).trim().toUpperCase(),
+            rule: String(item?.rule || '').trim(),
+            category: String(item?.category || 'Functional Testing').trim(),
+          }))
+          .filter((r) => Boolean(r.rule))
+      : [];
+    const normalizedReg: RegressionItemPayload[] = Array.isArray(parsedAnalysis.regressionItems)
+      ? parsedAnalysis.regressionItems
+          .map((item, idx) => ({
+            id: String(item?.id || `REG-${String(idx + 1).padStart(2, '0')}`).trim().toUpperCase(),
+            feature: String(item?.feature || '').trim(),
+            risk: String(item?.risk || '').trim(),
+          }))
+          .filter((r) => Boolean(r.feature))
+      : [];
+
     analysis = {
       sharedSetup: String(parsedAnalysis.sharedSetup || '').trim(),
       applicableCategories: Array.isArray(parsedAnalysis.applicableCategories)
         ? parsedAnalysis.applicableCategories.map(String).filter(Boolean)
         : [...STANDARD_QA_CATEGORIES_12],
-      businessRulesAndStates: Array.isArray(parsedAnalysis.businessRulesAndStates)
-        ? parsedAnalysis.businessRulesAndStates.map(String).filter(Boolean)
-        : [],
-      regressionAreas: Array.isArray(parsedAnalysis.regressionAreas)
-        ? parsedAnalysis.regressionAreas.map(String).filter(Boolean)
-        : [],
+      businessRules: normalizedRules,
+      regressionItems: normalizedReg,
+      businessRulesAndStates:
+        Array.isArray(parsedAnalysis.businessRulesAndStates) && parsedAnalysis.businessRulesAndStates.length > 0
+          ? parsedAnalysis.businessRulesAndStates.map(String).filter(Boolean)
+          : normalizedRules.map((r) => `${r.id}: ${r.rule}`),
+      regressionAreas:
+        Array.isArray(parsedAnalysis.regressionAreas) && parsedAnalysis.regressionAreas.length > 0
+          ? parsedAnalysis.regressionAreas.map(String).filter(Boolean)
+          : normalizedReg.map((r) => `${r.id}: ${r.feature}`),
       integrationsAndHardware: Array.isArray(parsedAnalysis.integrationsAndHardware)
         ? parsedAnalysis.integrationsAndHardware.map(String).filter(Boolean)
         : [],
@@ -1337,43 +1708,47 @@ Analyze the requirements thoroughly and extract:
     console.warn('[QA AI Mentor] Stage 1 analysis skipped due to error:', stage1Err);
   }
 
-  // ---------- STAGE 2: Senior QA Test Suite Authoring ----------
-  const countDirective = params.customCount
-    ? `Target Number of Test Cases: Generate exactly ${params.customCount} thorough, non-overlapping test cases prioritizing the highest-risk dimensions across all applicable categories.`
-    : `Target Number of Test Cases: Generate the COMPLETE set of atomic test cases needed to cover EVERY item in the Stage 1 Requirement Analysis below (typically 25–45 cases for multi-role/multi-state features, or fewer for simple single-screen stories). Do NOT compress multiple separate scenarios (like camera vs upload vs mobile scanner, or Exit concurrency vs Return concurrency, or within-grace vs exact-boundary vs outside-grace) into one test case.`;
+  // ---------- STAGE 2: Senior QA Test Suite Authoring with Rule Traceability ----------
+  const allBrIds = (analysis.businessRules || []).map((r) => r.id);
+  const allRegIds = (analysis.regressionItems || []).map((r) => r.id);
 
-  const stage2Prompt = `You are a Senior QA Engineer authoring a production-ready, immediately executable manual test suite from the Stage 1 Requirement Analysis and source requirements.
+  const countDirective = params.customCount
+    ? `Target Number of Test Cases: Generate exactly ${params.customCount} UNIQUE, non-overlapping test cases prioritizing every REG-XX item and the highest-risk BR-XX rules.`
+    : `Target Number of Test Cases: Generate the COMPLETE set of unique, atomic test cases needed to cover EVERY SINGLE BR-XX rule (${allBrIds.join(', ') || 'all rules'}) AND EVERY SINGLE REG-XX regression target (${allRegIds.join(', ') || 'all regression targets'}). Typically 25–45 cases for multi-role/multi-state features. Do NOT merge distinct scenarios or silently drop any rule.`;
+
+  const stage2Prompt = `You are a Senior QA Engineer authoring a production-ready, ZERO-DUPLICATE, fully traceable manual test suite from the Stage 1 Blueprint.
 
 Source: ${params.sourceLabel}
 Module / Feature: ${params.moduleName || 'General'}
 ${params.userStory ? `User Story:\n${params.userStory}\n` : ''}
 ${params.acceptanceCriteria ? `Acceptance Criteria / Business Rules:\n${params.acceptanceCriteria}\n` : ''}
+${params.regressionScope ? `Regression Scope (MUST EACH HAVE A DEDICATED TEST CASE):\n${params.regressionScope}\n` : ''}
 ${params.extraContextText || ''}
 
-=== STAGE 1 REQUIREMENT & RISK BLUEPRINT (COVER EVERY ITEM) ===
+=== STAGE 1 BLUEPRINT (EVERY BR-XX AND REG-XX ID MUST BE COVERED) ===
 ${JSON.stringify(analysis, null, 2)}
 
 Selected Coverage Focus: ${effectiveAreas.join(', ')}
 
-Mandatory Senior QA Authoring Rules:
-1. Organize test cases into logical sections (e.g., "A. Settings", "B. Core User Flow", "C. Staff/Admin Actions & Approvals", "D. UI, Device & Session Behaviour", "E. Regression & Integrations").
-2. Use these 12 standardized testing dimensions when tagging "categories" (a single test case MAY belong to multiple categories):
-   - Functional Testing, UI Testing, Positive Testing, Negative Testing, Validation Testing, Boundary Value Testing, Edge Case Testing, Security Testing, Regression Testing, Integration Testing, Compatibility Testing, Error Handling Testing.
-3. Cover EVERY selected dimension thoroughly:
-   - Functional & State Transitions: full lifecycle, cancellations, revocations AFTER token/QR creation, expired/stale approval windows (wait > expiry then submit, then re-scan), and both primary & secondary steps.
-   - Grace / Time / Numeric Boundaries: cover ZERO, WITHIN grace (no auto-remark / null unless manual note added), EXACT boundary (e.g., -30m / +30m), OUTSIDE boundary (auto-remark COMBINED with manual remark), min-1/min/max/max+1, decimal/negative rejections, and character limit truncation/blocking.
-   - UI Behaviour: slider/drawer scrolling & background scroll-lock, Scan Next / reset without duplicate streams, loading/empty states, two-tab isolation, mobile viewport, and hardware cleanup (close, after success, navigate away).
-   - Security & RBAC: separate tests for (a) user with NO permission, (b) staff with permission but OUT-OF-SCOPE entity/hostel, (c) lower-role token calling privileged API, (d) IDOR, (e) invalid/tampered payload, (f) post-generation revocation.
-   - Concurrency & Idempotency: double-click AND two-tab concurrent submit for EVERY write/approval action (e.g., both Exit AND Return if applicable), verifying only ONE database row is persisted.
-   - Integration & Channels: SEPARATE tests for each input/channel (e.g., browser camera, file/QR image upload, mobile app scanner) plus DB/audit record persistence (explicitly verify audit columns, remarks, and log sinks).
-   - Regression: explicitly test adjacent unaffected features that share settings, portals, or infrastructure (e.g., existing settings preserved, unrelated list screens, existing QR/feature flows).
-   - Compatibility & Error Handling: separate browser/device checks, network drop/offline recovery, server 500 handling, and camera/permission denial graceful fallback.
-4. For each case, set "execution_mode" to "automatable" (stable UI/API/validation smoke flows) or "manual" (physical camera/scanner, mobile hardware, race conditions, visual scroll checks).
-5. ${countDirective}
-6. Test ID Format: Sequential IDs starting at "${params.prefix}${String(params.startNum).padStart(3, '0')}" (e.g., ${params.prefix}${String(params.startNum).padStart(3, '0')}, ${params.prefix}${String(params.startNum + 1).padStart(3, '0')}, ...).
-${params.existingHeaders.length ? `7. Target Sheet Columns: ${params.existingHeaders.join(', ')}` : ''}
+Mandatory Senior QA Rules:
+1. RULE TRACEABILITY (CRITICAL): Populate "rule_refs" on EVERY test case with the exact Stage 1 IDs it verifies (e.g., ["BR-01"], ["BR-05", "BR-06"], or ["REG-01"]). Before outputting, verify that EVERY BR-XX and EVERY REG-XX ID appears in at least one test case.
+2. STRICT UNIQUENESS (ZERO DUPLICATES): Every single test case MUST verify a DISTINCT condition, state, role, input channel, boundary, or regression target. Do NOT repeat the same scenario under two different sections (e.g., do NOT write two separate "unauthorized staff denied" cases or duplicate "concurrent approval" cases with slightly reworded titles).
+3. Organize into logical sections ("A. Settings", "B. Core User Flow", "C. Staff/Admin Actions & Approvals", "D. UI, Device & Session Behaviour", "E. Regression & Integrations").
+4. Use these 12 standardized testing dimensions in "categories" (a case may belong to multiple):
+   Functional Testing, UI Testing, Positive Testing, Negative Testing, Validation Testing, Boundary Value Testing, Edge Case Testing, Security Testing, Regression Testing, Integration Testing, Compatibility Testing, Error Handling Testing.
+5. Do NOT skip:
+   - Within grace (no auto-remark), exact boundary, outside grace (combined auto + manual remark), zero/negative/decimal/max-char validation.
+   - Separate RBAC tests: (a) no permission, (b) out-of-scope hostel/entity, (c) lower-role calling privileged API, (d) IDOR, (e) tampered token, (f) post-generation revocation.
+   - Separate channel/integration tests (browser camera vs image upload vs mobile scanner), DB/audit column persistence, and log sinks.
+   - Stale approval / expiry, double-click & two-tab concurrency for primary AND secondary write actions, camera cleanup (close, post-scan, navigate away), slider scroll-lock, Scan Next.
+   - Dedicated Regression cases for EVERY REG-XX target (existing settings saved intact, unaffected lists/portals, existing QR/feature flows).
+   - Compatibility (browser/device) & Error Handling (network drop, 500 error, camera denial recovery).
+6. Set "execution_mode" to "automatable" or "manual".
+7. ${countDirective}
+8. Test ID Format: Sequential IDs starting at "${params.prefix}${String(params.startNum).padStart(3, '0')}".
+${params.existingHeaders.length ? `9. Target Sheet Columns: ${params.existingHeaders.join(', ')}` : ''}
 
-Every test case MUST have atomic numbered steps (one action per step separated by \\n), concrete realistic test data matching sharedSetup (never "valid data"), and an unambiguous expected_result phrased strictly as what the system SHOULD perform.`;
+Every test case MUST have atomic numbered steps separated by \\n, concrete test data matching sharedSetup, and expected_result phrased strictly using "should".`;
 
   const stage2Res = await generateContentWithFallback(ai, {
     contents: {
@@ -1382,61 +1757,112 @@ Every test case MUST have atomic numbered steps (one action per step separated b
     config: {
       thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
       systemInstruction:
-        'You are a Senior QA Lead creating a gold-standard, zero-gap test suite matching an enterprise QA review bar. Do not skip regression, compatibility, error handling, exact boundaries, combined remarks, stale approvals, or separate channel/concurrency checks. Assign multi-dimensional categories[] and execution_mode ("manual" | "automatable") accurately.',
+        'You are a Senior QA Lead enforcing 100% business-rule traceability (rule_refs[]), dedicated regression coverage for every REG-XX item, and strict zero-duplicate uniqueness.',
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.ARRAY,
-        items: {
-          type: Type.OBJECT,
-          properties: {
-            test_id: { type: Type.STRING },
-            section: { type: Type.STRING, description: 'Grouped logical section, e.g. "A. Settings" or "E. Regression".' },
-            description: { type: Type.STRING, description: 'Clear "Verify that ..." description.' },
-            procedure: { type: Type.STRING, description: 'Numbered atomic steps separated by \\n.' },
-            test_data: { type: Type.STRING, description: 'Concrete sample test data values.' },
-            expected_result: { type: Type.STRING, description: 'Observable expected outcome using "should".' },
-            category: { type: Type.STRING, description: 'Primary testing category from the 12 standard categories.' },
-            categories: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: 'All applicable categories from the 12 standard testing dimensions.',
-            },
-            execution_mode: {
-              type: Type.STRING,
-              description: 'Must be "automatable" or "manual".',
-            },
-            priority: {
-              type: Type.STRING,
-              description: 'Must be one of: High, Medium, Low.',
-            },
-            qa_mentor_tip: {
-              type: Type.STRING,
-              description: 'Short note on the exact defect this test case catches.',
-            },
-          },
-          required: [
-            'test_id',
-            'section',
-            'description',
-            'procedure',
-            'test_data',
-            'expected_result',
-            'category',
-            'categories',
-            'execution_mode',
-            'priority',
-            'qa_mentor_tip',
-          ],
-        },
+        items: buildTestCaseItemSchema(),
       },
     },
   });
 
-  const parsed = safeParseJson<unknown[]>(stage2Res.text, []);
-  const testCases = Array.isArray(parsed) ? (parsed as Array<Record<string, unknown>>) : [];
+  const parsedStage2 = safeParseJson<unknown[]>(stage2Res.text, []);
+  let combinedRaw: Array<Record<string, unknown>> = Array.isArray(parsedStage2)
+    ? (parsedStage2 as Array<Record<string, unknown>>)
+    : [];
+
+  // Deduplicate Stage 2 first
+  const stage2Deduped = deduplicateTestCases(combinedRaw, params.prefix, params.startNum);
+  combinedRaw = stage2Deduped.uniqueCases;
+
+  // ---------- STAGE 3: Deterministic Audit & Targeted Gap-Repair Pass ----------
+  let traceabilityReport = buildTraceabilityReport(analysis, combinedRaw);
+  const missingRuleIds = traceabilityReport.uncoveredRuleIds;
+  const missingRegIds = traceabilityReport.uncoveredRegressionIds;
+  const shouldRunRepair =
+    !params.customCount && (missingRuleIds.length > 0 || missingRegIds.length > 0);
+
+  if (shouldRunRepair) {
+    try {
+      const missingRulesDetail = (analysis.businessRules || []).filter((r) =>
+        missingRuleIds.includes(r.id.toUpperCase())
+      );
+      const missingRegDetail = (analysis.regressionItems || []).filter((r) =>
+        missingRegIds.includes(r.id.toUpperCase())
+      );
+      const existingSummaries = combinedRaw.map(
+        (tc) => `- ${tc.test_id}: ${String(tc.description || '').slice(0, 120)}`
+      );
+
+      const repairPrompt = `You are a Principal QA Auditor running Stage 3 Gap Repair.
+The suite already has ${combinedRaw.length} unique test cases, but our deterministic traceability checker found UNCOVERED Business Rules and/or Regression Targets.
+
+Module / Feature: ${params.moduleName || 'General'}
+Shared Setup: ${analysis.sharedSetup || '(use consistent realistic entities)'}
+
+=== ALREADY COVERED TEST CASES (DO NOT DUPLICATE OR REWORD ANY OF THESE) ===
+${existingSummaries.join('\n')}
+
+=== MISSING BUSINESS RULES TO ADD (MUST COVER EVERY ONE) ===
+${missingRulesDetail.length > 0 ? JSON.stringify(missingRulesDetail, null, 2) : '(None)'}
+
+=== MISSING REGRESSION TARGETS TO ADD (MUST COVER EVERY ONE) ===
+${missingRegDetail.length > 0 ? JSON.stringify(missingRegDetail, null, 2) : '(None)'}
+
+Generate ONLY the NEW, non-duplicate atomic test cases required to cover these exact missing IDs. Tag every generated case with its exact ID in "rule_refs" (e.g., ["BR-07"] or ["REG-02"]). Start numbering at "${params.prefix}${String(params.startNum + combinedRaw.length).padStart(3, '0')}".`;
+
+      const stage3Res = await generateContentWithFallback(ai, {
+        contents: {
+          parts: [...params.sourceParts, { text: repairPrompt }],
+        },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+          systemInstruction:
+            'You are a Principal QA Auditor filling ONLY the exact uncovered BR-XX and REG-XX gaps without duplicating any existing test case.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.ARRAY,
+            items: buildTestCaseItemSchema(),
+          },
+        },
+      });
+
+      const parsedStage3 = safeParseJson<unknown[]>(stage3Res.text, []);
+      if (Array.isArray(parsedStage3) && parsedStage3.length > 0) {
+        combinedRaw = [
+          ...combinedRaw,
+          ...(parsedStage3 as Array<Record<string, unknown>>),
+        ];
+      }
+    } catch (stage3Err) {
+      console.warn('[QA AI Mentor] Stage 3 gap repair skipped due to error:', stage3Err);
+    }
+  }
+
+  // Final deterministic deduplication + re-sequencing across Stage 2 + Stage 3
+  const finalDeduped = deduplicateTestCases(combinedRaw, params.prefix, params.startNum);
+  const testCases = finalDeduped.uniqueCases;
+  const uniquenessReport: UniquenessReportPayload = {
+    generatedCount: stage2Deduped.uniquenessReport.generatedCount + Math.max(0, combinedRaw.length - stage2Deduped.uniqueCases.length),
+    uniqueCount: testCases.length,
+    mergedDuplicates:
+      stage2Deduped.uniquenessReport.mergedDuplicates + finalDeduped.uniquenessReport.mergedDuplicates,
+    duplicatesList: [
+      ...stage2Deduped.uniquenessReport.duplicatesList,
+      ...finalDeduped.uniquenessReport.duplicatesList,
+    ].slice(0, 12),
+  };
+
+  traceabilityReport = buildTraceabilityReport(analysis, testCases);
   const coverageReport = buildServerCoverageReport(testCases);
 
-  return { analysis, testCases, coverageReport };
+  return {
+    analysis,
+    testCases,
+    coverageReport,
+    traceabilityReport,
+    uniquenessReport,
+  };
 }
 
 app.post('/api/qa/from-user-story', async (req, res) => {
@@ -1444,6 +1870,7 @@ app.post('/api/qa/from-user-story', async (req, res) => {
     const {
       userStory,
       acceptanceCriteria,
+      regressionScope,
       moduleName,
       idPrefix,
       startNumber,
@@ -1454,6 +1881,7 @@ app.post('/api/qa/from-user-story', async (req, res) => {
     } = req.body as {
       userStory?: string;
       acceptanceCriteria?: string;
+      regressionScope?: string;
       moduleName?: string;
       idPrefix?: string;
       startNumber?: number;
@@ -1479,6 +1907,7 @@ app.post('/api/qa/from-user-story', async (req, res) => {
       moduleName: moduleName || 'General',
       userStory: userStory?.trim() || '',
       acceptanceCriteria: acceptanceCriteria?.trim() || '',
+      regressionScope: regressionScope?.trim() || '',
       coverageAreas: Array.isArray(coverageAreas) ? coverageAreas : [],
       prefix,
       startNum,
@@ -1603,6 +2032,8 @@ app.post('/api/qa/from-document', (req, res) => {
     const userStory = typeof req.body?.userStory === 'string' ? req.body.userStory.trim() : '';
     const acceptanceCriteria =
       typeof req.body?.acceptanceCriteria === 'string' ? req.body.acceptanceCriteria.trim() : '';
+    const regressionScope =
+      typeof req.body?.regressionScope === 'string' ? req.body.regressionScope.trim() : '';
     const moduleName = typeof req.body?.moduleName === 'string' ? req.body.moduleName.trim() : '';
     const prefix = (typeof req.body?.idPrefix === 'string' ? req.body.idPrefix.trim() : '') || 'TC_';
     const startNumRaw = Number(req.body?.startNumber);
@@ -1720,6 +2151,7 @@ app.post('/api/qa/from-document', (req, res) => {
         moduleName: moduleName || 'Derived from Uploaded Document',
         userStory,
         acceptanceCriteria,
+        regressionScope,
         extraContextText: excelContext,
         coverageAreas,
         prefix,
@@ -1853,6 +2285,7 @@ Number the new test cases sequentially starting from "${prefix}${String(startNum
                   category: { type: Type.STRING },
                   categories: { type: Type.ARRAY, items: { type: Type.STRING } },
                   execution_mode: { type: Type.STRING, description: '"automatable" or "manual"' },
+                  rule_refs: { type: Type.ARRAY, items: { type: Type.STRING } },
                   priority: { type: Type.STRING },
                   qa_mentor_tip: { type: Type.STRING },
                 },
@@ -1865,6 +2298,7 @@ Number the new test cases sequentially starting from "${prefix}${String(startNum
                   'expected_result',
                   'category',
                   'categories',
+                  'rule_refs',
                   'execution_mode',
                   'priority',
                   'qa_mentor_tip',
@@ -1878,9 +2312,22 @@ Number the new test cases sequentially starting from "${prefix}${String(startNum
     });
 
     const parsed = safeParseJson<any>(response.text, {});
+    const rawNewCases = Array.isArray(parsed.testCases)
+      ? (parsed.testCases as Array<Record<string, unknown>>)
+      : [];
+    const deduped =
+      actionMode === 'append'
+        ? deduplicateTestCases(rawNewCases, prefix, startNum, existingCases)
+        : deduplicateTestCases(rawNewCases, prefix, 1, []);
+    const duplicateNote =
+      deduped.uniquenessReport.mergedDuplicates > 0
+        ? ` (${deduped.uniquenessReport.mergedDuplicates} duplicate${deduped.uniquenessReport.mergedDuplicates === 1 ? '' : 's'} filtered automatically.)`
+        : '';
+
     return res.json({
-      summary: typeof parsed.summary === 'string' ? parsed.summary : '',
-      testCases: Array.isArray(parsed.testCases) ? parsed.testCases : [],
+      summary: `${typeof parsed.summary === 'string' ? parsed.summary : ''}${duplicateNote}`.trim(),
+      testCases: deduped.uniqueCases,
+      uniquenessReport: deduped.uniquenessReport,
     });
   } catch (err: any) {
     const formatted = formatGeminiError(err);

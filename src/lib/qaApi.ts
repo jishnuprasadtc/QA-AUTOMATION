@@ -85,16 +85,37 @@ function normalizeStoryCases(
   >,
   prefix = 'story'
 ): StagedStoryTestCase[] {
-  return (items || []).map((item, idx) => ({
-    ...item,
-    actual_result: item.actual_result ?? '',
-    priority:
-      item.priority === 'High' || item.priority === 'Medium' || item.priority === 'Low'
-        ? item.priority
-        : 'Medium',
-    localId: `${prefix}-${Date.now()}-${idx}`,
-    selected: true,
-  }));
+  return (items || []).map((item, idx) => {
+    const categories = Array.isArray(item.categories)
+      ? item.categories.map((c) => String(c || '').trim()).filter(Boolean)
+      : item.category
+      ? [String(item.category).trim()]
+      : [];
+    const primaryCategory =
+      (item.category && String(item.category).trim()) || categories[0] || 'Functional Testing';
+    const executionMode: 'manual' | 'automatable' =
+      item.execution_mode === 'automatable' ? 'automatable' : 'manual';
+    return {
+      ...item,
+      category: primaryCategory,
+      categories,
+      execution_mode: executionMode,
+      actual_result: item.actual_result ?? '',
+      priority:
+        item.priority === 'High' || item.priority === 'Medium' || item.priority === 'Low'
+          ? item.priority
+          : 'Medium',
+      localId: `${prefix}-${Date.now()}-${idx}`,
+      selected: true,
+    };
+  });
+}
+
+export interface GeneratedStoryBundle {
+  testCases: StagedStoryTestCase[];
+  analysis: import('../types/qa').StoryRequirementAnalysis | null;
+  coverageReport: import('../types/qa').CategoryCoverageItem[];
+  analyzedFiles?: string[];
 }
 
 export async function requestUserStoryTestCases(payload: {
@@ -107,12 +128,18 @@ export async function requestUserStoryTestCases(payload: {
   countMode: 'auto' | 'custom';
   count?: number;
   existingHeaders: string[];
-}): Promise<StagedStoryTestCase[]> {
+}): Promise<GeneratedStoryBundle> {
   const data = await postJson<{
     testCases: Array<Omit<StagedStoryTestCase, 'localId' | 'selected' | 'actual_result'>>;
+    analysis?: import('../types/qa').StoryRequirementAnalysis | null;
+    coverageReport?: import('../types/qa').CategoryCoverageItem[];
   }>('/api/qa/from-user-story', payload);
 
-  return normalizeStoryCases(data.testCases || [], 'story');
+  return {
+    testCases: normalizeStoryCases(data.testCases || [], 'story'),
+    analysis: data.analysis ?? null,
+    coverageReport: Array.isArray(data.coverageReport) ? data.coverageReport : [],
+  };
 }
 
 export async function requestTestCasesFromDocuments(payload: {
@@ -126,7 +153,7 @@ export async function requestTestCasesFromDocuments(payload: {
   countMode: 'auto' | 'custom';
   count?: number;
   existingHeaders: string[];
-}): Promise<{ testCases: StagedStoryTestCase[]; analyzedFiles: string[] }> {
+}): Promise<GeneratedStoryBundle & { analyzedFiles: string[] }> {
   const formData = new FormData();
   for (const file of payload.files) {
     formData.append('files', file);
@@ -157,6 +184,8 @@ export async function requestTestCasesFromDocuments(payload: {
 
   return {
     testCases: normalizeStoryCases(data.testCases || [], 'story-doc'),
+    analysis: data.analysis ?? null,
+    coverageReport: Array.isArray(data.coverageReport) ? data.coverageReport : [],
     analyzedFiles: Array.isArray(data.analyzedFiles) ? data.analyzedFiles : [],
   };
 }

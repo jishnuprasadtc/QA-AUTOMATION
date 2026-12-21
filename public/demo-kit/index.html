@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>QA AI Mentor — Monday Demo Kit Downloads</title>
+    <style>
+      :root {
+        --indigo: #3730a3;
+        --indigo-dark: #1e1b4b;
+        --indigo-soft: #eef2ff;
+        --surface: #fafaf9;
+        --ink: #18181b;
+        --zinc: #52525b;
+        --border: #e4e4e7;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        background: var(--surface);
+        color: var(--ink);
+        line-height: 1.5;
+      }
+      header {
+        background: var(--indigo-dark);
+        color: #fff;
+        padding: 40px 24px;
+        border-bottom: 4px solid var(--indigo);
+      }
+      .wrap {
+        max-width: 880px;
+        margin: 0 auto;
+      }
+      .kicker {
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: #c7d2fe;
+        margin: 0 0 8px;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 32px;
+        letter-spacing: -0.02em;
+      }
+      .sub {
+        margin: 0;
+        color: #e0e7ff;
+        font-size: 15px;
+      }
+      main {
+        padding: 32px 24px 64px;
+      }
+      .grid {
+        display: grid;
+        gap: 16px;
+      }
+      .card {
+        background: #fff;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 22px 24px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+      .card h2 {
+        margin: 0 0 4px;
+        font-size: 18px;
+      }
+      .card p {
+        margin: 0;
+        color: var(--zinc);
+        font-size: 13.5px;
+        max-width: 560px;
+      }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 18px;
+        border-radius: 8px;
+        text-decoration: none;
+        font-size: 13.5px;
+        font-weight: 600;
+        background: var(--indigo);
+        color: #fff;
+        white-space: nowrap;
+      }
+      .btn:hover {
+        background: #312e81;
+      }
+      .btn-secondary {
+        background: var(--indigo-soft);
+        color: var(--indigo-dark);
+        border: 1px solid #c7d2fe;
+      }
+      .btn-secondary:hover {
+        background: #e0e7ff;
+      }
+      .back {
+        display: inline-block;
+        margin-top: 24px;
+        color: var(--indigo);
+        font-size: 13px;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .back:hover {
+        text-decoration: underline;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <p class="kicker">Monday Demo Package</p>
+        <h1>QA AI Mentor — Demo Kit</h1>
+        <p class="sub">Download your presentation deck, full project documentation, and ready-to-import sample test suite.</p>
+      </div>
+    </header>
+    <main>
+      <div class="wrap">
+        <div class="grid">
+          <div class="card">
+            <div>
+              <h2>PowerPoint Presentation (.pptx)</h2>
+              <p>14 styled widescreen slides covering problem, architecture, all 11 modules, Google Sheets 2-way sync, RBAC security, and a 15-minute agenda — with presenter speaker notes on every slide.</p>
+            </div>
+            <a class="btn" href="./QA_AI_Mentor_Demo_Deck.pptx" download>Download PPTX</a>
+          </div>
+
+          <div class="card">
+            <div>
+              <h2>Word Documentation (.docx)</h2>
+              <p>Complete project guide with cover page, tech stack table, all 11 modules, Google Sheets sync details, Firestore RBAC security matrix, accuracy upgrades, timed Monday demo script, and Q&amp;A cheat sheet.</p>
+            </div>
+            <a class="btn" href="./QA_AI_Mentor_Project_Documentation.docx" download>Download DOCX</a>
+          </div>
+
+          <div class="card">
+            <div>
+              <h2>Sample Demo Test Suite (.csv)</h2>
+              <p>10 realistic e-commerce checkout test cases pre-filled with Pass, Fail, Blocked, Skipped, and Not Run statuses, actual results, evidence notes, and Redmine URLs — ideal for importing live on Monday.</p>
+            </div>
+            <a class="btn btn-secondary" href="./sample_demo_test_suite.csv" download>Download CSV</a>
+          </div>
+        </div>
+        <a class="back" href="/">← Back to QA AI Mentor App</a>
+      </div>
+    </main>
+  </body>
+</html>

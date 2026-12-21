@@ -1130,6 +1130,315 @@ Return a clean, boundary-ready multi-line test_data string formatted as clear ke
  * Feature 4: Create structured Test Cases from a User Story + Acceptance Criteria
  * Supports dynamic requirement-driven count ('auto') or an explicit custom count.
  */
+const STANDARD_QA_CATEGORIES_12 = [
+  'Functional Testing',
+  'UI Testing',
+  'Positive Testing',
+  'Negative Testing',
+  'Validation Testing',
+  'Boundary Value Testing',
+  'Edge Case Testing',
+  'Security Testing',
+  'Regression Testing',
+  'Integration Testing',
+  'Compatibility Testing',
+  'Error Handling Testing',
+] as const;
+
+interface StoryRequirementAnalysisPayload {
+  sharedSetup: string;
+  applicableCategories: string[];
+  businessRulesAndStates: string[];
+  regressionAreas: string[];
+  integrationsAndHardware: string[];
+  securityAndRoles: string[];
+  uiAndErrorRisks: string[];
+}
+
+interface CoverageReportItem {
+  category: string;
+  count: number;
+  status: 'covered' | 'partial' | 'missing';
+}
+
+const CATEGORY_KEYWORDS: Array<{ category: string; keywords: RegExp }> = [
+  { category: 'Functional Testing', keywords: /functional|workflow|basic|lifecycle|approve|submit|end[- ]to[- ]end/i },
+  { category: 'UI Testing', keywords: /\bui\b|layout|slider|scroll|modal|button|tab|loading|empty state|responsive|visibility|scan next|focus/i },
+  { category: 'Positive Testing', keywords: /positive|happy path|valid|success/i },
+  { category: 'Negative Testing', keywords: /negative|invalid|reject|denied|forbidden|unauthor|disabled|cancelled|expired|tamper|third scan/i },
+  { category: 'Validation Testing', keywords: /validation|format|required|decimal|negative number|whole number|remark limit|character/i },
+  { category: 'Boundary Value Testing', keywords: /boundary|bva|limit|min|max|zero|exact|grace|1000|1001|±|threshold/i },
+  { category: 'Edge Case Testing', keywords: /edge|race|concurren|stale|double|duplicate|multi[- ]tab|two[- ]tab|unusual|timezone|leak/i },
+  { category: 'Security Testing', keywords: /security|rbac|role|permission|idor|bola|token|encrypt|sign|scope|revok|xss|sql|audit|kibana/i },
+  { category: 'Regression Testing', keywords: /regression|existing|unchanged|other settings|meal qr|legacy|backward|unaffected/i },
+  { category: 'Integration Testing', keywords: /integration|camera|scanner|upload|mobile app|api|database|db|webhook|kibana|third[- ]party/i },
+  { category: 'Compatibility Testing', keywords: /compat|browser|chrome|safari|firefox|ios|android|mobile|device|viewport/i },
+  { category: 'Error Handling Testing', keywords: /error handling|network|offline|timeout|500|server error|permission denied|camera denial|recover|retry/i },
+];
+
+function buildServerCoverageReport(
+  cases: Array<Record<string, unknown>>
+): CoverageReportItem[] {
+  const counts = new Map<string, number>();
+  for (const cat of STANDARD_QA_CATEGORIES_12) counts.set(cat, 0);
+
+  for (const tc of cases) {
+    const matched = new Set<string>();
+    const rawCats = Array.isArray(tc.categories)
+      ? tc.categories.map((c) => String(c || '').toLowerCase())
+      : [];
+    const primary = String(tc.category || '').toLowerCase();
+    const combinedText = `${tc.section || ''} ${tc.description || ''} ${tc.expected_result || ''} ${primary} ${rawCats.join(' ')}`;
+
+    for (const std of STANDARD_QA_CATEGORIES_12) {
+      const stdLower = std.toLowerCase();
+      const stdRoot = stdLower.replace(' testing', '');
+      if (
+        rawCats.some((c) => c.includes(stdRoot) || stdLower.includes(c)) ||
+        primary.includes(stdRoot)
+      ) {
+        matched.add(std);
+      }
+    }
+
+    if (matched.size === 0) {
+      for (const rule of CATEGORY_KEYWORDS) {
+        if (rule.keywords.test(combinedText)) matched.add(rule.category);
+      }
+    }
+
+    for (const m of matched) {
+      counts.set(m, (counts.get(m) || 0) + 1);
+    }
+  }
+
+  return STANDARD_QA_CATEGORIES_12.map((category) => {
+    const count = counts.get(category) || 0;
+    const status: 'covered' | 'partial' | 'missing' =
+      count >= 2 ? 'covered' : count === 1 ? 'partial' : 'missing';
+    return { category, count, status };
+  });
+}
+
+async function runTwoStepSeniorQaGeneration(
+  ai: GoogleGenAI,
+  params: {
+    sourceParts: Array<Record<string, unknown>>;
+    sourceLabel: string;
+    moduleName: string;
+    userStory: string;
+    acceptanceCriteria: string;
+    extraContextText?: string;
+    coverageAreas: string[];
+    prefix: string;
+    startNum: number;
+    customCount: number | null;
+    existingHeaders: string[];
+  }
+): Promise<{
+  analysis: StoryRequirementAnalysisPayload;
+  testCases: Array<Record<string, unknown>>;
+  coverageReport: CoverageReportItem[];
+}> {
+  const effectiveAreas =
+    params.coverageAreas.length > 0
+      ? params.coverageAreas
+      : [...STANDARD_QA_CATEGORIES_12, 'Data & Audit Testing'];
+
+  // ---------- STAGE 1: Requirement & Risk Analysis ----------
+  const analysisPrompt = `You are a Principal QA Architect performing Stage 1 Requirement Analysis BEFORE writing test cases.
+Carefully inspect all provided requirements, documents, acceptance criteria, and notes.
+
+Source: ${params.sourceLabel}
+Module / Feature: ${params.moduleName || 'Derived from requirements'}
+${params.userStory ? `User Story:\n${params.userStory}\n` : ''}
+${params.acceptanceCriteria ? `Acceptance Criteria / Business Rules:\n${params.acceptanceCriteria}\n` : ''}
+${params.extraContextText || ''}
+Target Testing Dimensions: ${effectiveAreas.join(', ')}
+
+Analyze the requirements thoroughly and extract:
+1. sharedSetup: A concise reusable Setup / Preconditions block naming concrete test entities (e.g., enabled/disabled configs, default values, actors with exact roles/permissions, sample requests in Approved/Pending/Rejected/Other states, time windows).
+2. applicableCategories: Which of the 12 standard testing categories apply (Functional Testing, UI Testing, Positive Testing, Negative Testing, Validation Testing, Boundary Value Testing, Edge Case Testing, Security Testing, Regression Testing, Integration Testing, Compatibility Testing, Error Handling Testing).
+3. businessRulesAndStates: Every explicit business rule, lifecycle state transition (e.g., Exit -> Return -> Completed, Cancelled, Revoked, Expired), and time/grace window condition (explicitly include WITHIN grace, EXACT boundary, boundary -1/+1, OUTSIDE grace, and combined auto+manual remarks when applicable).
+4. regressionAreas: Existing adjacent modules, settings, QR/feature flows, or screens that share code/settings/tables with this feature and could break.
+5. integrationsAndHardware: External components, channels, APIs, database/audit tables, logging sinks (e.g., Kibana), camera/scanner, mobile app, file upload, or email integrations.
+6. securityAndRoles: Every distinct actor/permission check (no permission, wrong scope/branch/hostel, lower role calling privileged API, IDOR, token forgery/tampering, revoked mid-flow).
+7. uiAndErrorRisks: Slider scrolling/scroll-lock, button reset/Scan Next, two-tab isolation, stale approvals/session expiry, camera/mic cleanup on close/scan/navigate away, double-click/concurrent approvals for EVERY write action (not just the first step), network failure, 500 error, permission denial, and recovery.`;
+
+  let analysis: StoryRequirementAnalysisPayload = {
+    sharedSetup: '',
+    applicableCategories: [...STANDARD_QA_CATEGORIES_12],
+    businessRulesAndStates: [],
+    regressionAreas: [],
+    integrationsAndHardware: [],
+    securityAndRoles: [],
+    uiAndErrorRisks: [],
+  };
+
+  try {
+    const analysisRes = await generateContentWithFallback(ai, {
+      contents: {
+        parts: [...params.sourceParts, { text: analysisPrompt }],
+      },
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        systemInstruction:
+          'You are a Principal QA Architect extracting complete requirement analysis, actors, state machines, boundaries, regression risks, integrations, and security rules before test case generation.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            sharedSetup: { type: Type.STRING },
+            applicableCategories: { type: Type.ARRAY, items: { type: Type.STRING } },
+            businessRulesAndStates: { type: Type.ARRAY, items: { type: Type.STRING } },
+            regressionAreas: { type: Type.ARRAY, items: { type: Type.STRING } },
+            integrationsAndHardware: { type: Type.ARRAY, items: { type: Type.STRING } },
+            securityAndRoles: { type: Type.ARRAY, items: { type: Type.STRING } },
+            uiAndErrorRisks: { type: Type.ARRAY, items: { type: Type.STRING } },
+          },
+          required: [
+            'sharedSetup',
+            'applicableCategories',
+            'businessRulesAndStates',
+            'regressionAreas',
+            'integrationsAndHardware',
+            'securityAndRoles',
+            'uiAndErrorRisks',
+          ],
+        },
+      },
+    });
+    const parsedAnalysis = safeParseJson<Partial<StoryRequirementAnalysisPayload>>(
+      analysisRes.text,
+      {}
+    );
+    analysis = {
+      sharedSetup: String(parsedAnalysis.sharedSetup || '').trim(),
+      applicableCategories: Array.isArray(parsedAnalysis.applicableCategories)
+        ? parsedAnalysis.applicableCategories.map(String).filter(Boolean)
+        : [...STANDARD_QA_CATEGORIES_12],
+      businessRulesAndStates: Array.isArray(parsedAnalysis.businessRulesAndStates)
+        ? parsedAnalysis.businessRulesAndStates.map(String).filter(Boolean)
+        : [],
+      regressionAreas: Array.isArray(parsedAnalysis.regressionAreas)
+        ? parsedAnalysis.regressionAreas.map(String).filter(Boolean)
+        : [],
+      integrationsAndHardware: Array.isArray(parsedAnalysis.integrationsAndHardware)
+        ? parsedAnalysis.integrationsAndHardware.map(String).filter(Boolean)
+        : [],
+      securityAndRoles: Array.isArray(parsedAnalysis.securityAndRoles)
+        ? parsedAnalysis.securityAndRoles.map(String).filter(Boolean)
+        : [],
+      uiAndErrorRisks: Array.isArray(parsedAnalysis.uiAndErrorRisks)
+        ? parsedAnalysis.uiAndErrorRisks.map(String).filter(Boolean)
+        : [],
+    };
+  } catch (stage1Err) {
+    console.warn('[QA AI Mentor] Stage 1 analysis skipped due to error:', stage1Err);
+  }
+
+  // ---------- STAGE 2: Senior QA Test Suite Authoring ----------
+  const countDirective = params.customCount
+    ? `Target Number of Test Cases: Generate exactly ${params.customCount} thorough, non-overlapping test cases prioritizing the highest-risk dimensions across all applicable categories.`
+    : `Target Number of Test Cases: Generate the COMPLETE set of atomic test cases needed to cover EVERY item in the Stage 1 Requirement Analysis below (typically 25–45 cases for multi-role/multi-state features, or fewer for simple single-screen stories). Do NOT compress multiple separate scenarios (like camera vs upload vs mobile scanner, or Exit concurrency vs Return concurrency, or within-grace vs exact-boundary vs outside-grace) into one test case.`;
+
+  const stage2Prompt = `You are a Senior QA Engineer authoring a production-ready, immediately executable manual test suite from the Stage 1 Requirement Analysis and source requirements.
+
+Source: ${params.sourceLabel}
+Module / Feature: ${params.moduleName || 'General'}
+${params.userStory ? `User Story:\n${params.userStory}\n` : ''}
+${params.acceptanceCriteria ? `Acceptance Criteria / Business Rules:\n${params.acceptanceCriteria}\n` : ''}
+${params.extraContextText || ''}
+
+=== STAGE 1 REQUIREMENT & RISK BLUEPRINT (COVER EVERY ITEM) ===
+${JSON.stringify(analysis, null, 2)}
+
+Selected Coverage Focus: ${effectiveAreas.join(', ')}
+
+Mandatory Senior QA Authoring Rules:
+1. Organize test cases into logical sections (e.g., "A. Settings", "B. Core User Flow", "C. Staff/Admin Actions & Approvals", "D. UI, Device & Session Behaviour", "E. Regression & Integrations").
+2. Use these 12 standardized testing dimensions when tagging "categories" (a single test case MAY belong to multiple categories):
+   - Functional Testing, UI Testing, Positive Testing, Negative Testing, Validation Testing, Boundary Value Testing, Edge Case Testing, Security Testing, Regression Testing, Integration Testing, Compatibility Testing, Error Handling Testing.
+3. Cover EVERY selected dimension thoroughly:
+   - Functional & State Transitions: full lifecycle, cancellations, revocations AFTER token/QR creation, expired/stale approval windows (wait > expiry then submit, then re-scan), and both primary & secondary steps.
+   - Grace / Time / Numeric Boundaries: cover ZERO, WITHIN grace (no auto-remark / null unless manual note added), EXACT boundary (e.g., -30m / +30m), OUTSIDE boundary (auto-remark COMBINED with manual remark), min-1/min/max/max+1, decimal/negative rejections, and character limit truncation/blocking.
+   - UI Behaviour: slider/drawer scrolling & background scroll-lock, Scan Next / reset without duplicate streams, loading/empty states, two-tab isolation, mobile viewport, and hardware cleanup (close, after success, navigate away).
+   - Security & RBAC: separate tests for (a) user with NO permission, (b) staff with permission but OUT-OF-SCOPE entity/hostel, (c) lower-role token calling privileged API, (d) IDOR, (e) invalid/tampered payload, (f) post-generation revocation.
+   - Concurrency & Idempotency: double-click AND two-tab concurrent submit for EVERY write/approval action (e.g., both Exit AND Return if applicable), verifying only ONE database row is persisted.
+   - Integration & Channels: SEPARATE tests for each input/channel (e.g., browser camera, file/QR image upload, mobile app scanner) plus DB/audit record persistence (explicitly verify audit columns, remarks, and log sinks).
+   - Regression: explicitly test adjacent unaffected features that share settings, portals, or infrastructure (e.g., existing settings preserved, unrelated list screens, existing QR/feature flows).
+   - Compatibility & Error Handling: separate browser/device checks, network drop/offline recovery, server 500 handling, and camera/permission denial graceful fallback.
+4. For each case, set "execution_mode" to "automatable" (stable UI/API/validation smoke flows) or "manual" (physical camera/scanner, mobile hardware, race conditions, visual scroll checks).
+5. ${countDirective}
+6. Test ID Format: Sequential IDs starting at "${params.prefix}${String(params.startNum).padStart(3, '0')}" (e.g., ${params.prefix}${String(params.startNum).padStart(3, '0')}, ${params.prefix}${String(params.startNum + 1).padStart(3, '0')}, ...).
+${params.existingHeaders.length ? `7. Target Sheet Columns: ${params.existingHeaders.join(', ')}` : ''}
+
+Every test case MUST have atomic numbered steps (one action per step separated by \\n), concrete realistic test data matching sharedSetup (never "valid data"), and an unambiguous expected_result phrased strictly as what the system SHOULD perform.`;
+
+  const stage2Res = await generateContentWithFallback(ai, {
+    contents: {
+      parts: [...params.sourceParts, { text: stage2Prompt }],
+    },
+    config: {
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+      systemInstruction:
+        'You are a Senior QA Lead creating a gold-standard, zero-gap test suite matching an enterprise QA review bar. Do not skip regression, compatibility, error handling, exact boundaries, combined remarks, stale approvals, or separate channel/concurrency checks. Assign multi-dimensional categories[] and execution_mode ("manual" | "automatable") accurately.',
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            test_id: { type: Type.STRING },
+            section: { type: Type.STRING, description: 'Grouped logical section, e.g. "A. Settings" or "E. Regression".' },
+            description: { type: Type.STRING, description: 'Clear "Verify that ..." description.' },
+            procedure: { type: Type.STRING, description: 'Numbered atomic steps separated by \\n.' },
+            test_data: { type: Type.STRING, description: 'Concrete sample test data values.' },
+            expected_result: { type: Type.STRING, description: 'Observable expected outcome using "should".' },
+            category: { type: Type.STRING, description: 'Primary testing category from the 12 standard categories.' },
+            categories: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'All applicable categories from the 12 standard testing dimensions.',
+            },
+            execution_mode: {
+              type: Type.STRING,
+              description: 'Must be "automatable" or "manual".',
+            },
+            priority: {
+              type: Type.STRING,
+              description: 'Must be one of: High, Medium, Low.',
+            },
+            qa_mentor_tip: {
+              type: Type.STRING,
+              description: 'Short note on the exact defect this test case catches.',
+            },
+          },
+          required: [
+            'test_id',
+            'section',
+            'description',
+            'procedure',
+            'test_data',
+            'expected_result',
+            'category',
+            'categories',
+            'execution_mode',
+            'priority',
+            'qa_mentor_tip',
+          ],
+        },
+      },
+    },
+  });
+
+  const parsed = safeParseJson<unknown[]>(stage2Res.text, []);
+  const testCases = Array.isArray(parsed) ? (parsed as Array<Record<string, unknown>>) : [];
+  const coverageReport = buildServerCoverageReport(testCases);
+
+  return { analysis, testCases, coverageReport };
+}
+
 app.post('/api/qa/from-user-story', async (req, res) => {
   try {
     const {
@@ -1161,88 +1470,23 @@ app.post('/api/qa/from-user-story', async (req, res) => {
     const prefix = (idPrefix || 'TC_').trim();
     const startNum = Number.isFinite(startNumber) && Number(startNumber) > 0 ? Number(startNumber) : 1;
     const isCustomCount = countMode === 'custom' && Number.isFinite(Number(count)) && Number(count) > 0;
-    const customCount = isCustomCount ? Math.min(Math.max(Math.round(Number(count)), 1), 50) : null;
-
-    const areas =
-      Array.isArray(coverageAreas) && coverageAreas.length > 0
-        ? coverageAreas.join(', ')
-        : 'Basic Functionality, UI Checks, Positive Functional, Negative Validation, Boundary Values (BVA/EP), Whitespace & Special Chars, Duplicate & Idempotency, State & Persistence (F5/Back), Role & Permissions (RBAC), API Contracts & BOLA Security, Edge & Async / Concurrency, Accessibility (WCAG 2.2 AA), Performance & Core Web Vitals, Localization & Timezones, Cross-Browser & Responsive, Privacy, Exports & Alerts';
-
-    const countDirective = customCount
-      ? `Target Number of Test Cases: Generate exactly ${customCount} thorough, non-overlapping test cases.`
-      : `Target Number of Test Cases: Automatically determine the exact number of test cases required based on the scope, acceptance criteria, business rules, and selected coverage focus of this user story. Cover every single requirement and branch completely without arbitrary caps or unnecessary filler.`;
+    const customCount = isCustomCount ? Math.min(Math.max(Math.round(Number(count)), 1), 60) : null;
 
     const ai = getGenAIClient();
-    const prompt = `You are a Senior QA Engineer creating a comprehensive, immediately executable test suite from a User Story.
-
-Module / Feature: ${moduleName || 'General'}
-User Story:
-${userStory?.trim() || '(Derived from the Acceptance Criteria / Business Rules below)'}
-
-Acceptance Criteria / Notes:
-${acceptanceCriteria?.trim() || '(None provided — infer complete acceptance coverage from the user story)'}
-
-Required Coverage Focus: ${areas}
-- Always include core basics across these categories as relevant: Happy Path (required only + optional fields), Negative & Error Handling, Boundary Values (min-1, min, max, max+1) & isolated Equivalence Partitions (ISTQB v4.0), Whitespace & Special Characters (leading/trailing spaces, <script>, quotes, Unicode), Duplicate Submit / Idempotency (double-click, refresh after POST), State & Persistence (hard refresh F5, browser Back button, Cancel/Reset), Auth/Role/BOLA Security checks, Concurrency/Race conditions (two-tab edits, stale async responses), UI/Responsive empty & loading states, API contract status codes (400/401/403/404/429/500), Localization/Timezone edge cases, and Privacy/Export hygiene (no PII in URLs/logs, CSV formula escaping).
-- When "UI Checks" or "Accessibility (WCAG 2.2 AA)" is included, include concrete visual/UX and WCAG 2.2 checks (field labels, aria-invalid/role="alert", visible unobscured focus rings 2.4.11, 24×24px minimum target size 2.5.8, password copy-paste 3.3.7, loading/empty states, mobile 390px layout, and keyboard Tab/Enter usability).
-- When "Performance & Core Web Vitals" is included, verify LCP <= 2.5s, INP <= 200ms, CLS <= 0.1, skeleton stability, slow 3G throttling, and large-list rendering.
-${countDirective}
-Test ID Format: Sequential IDs starting at "${prefix}${String(startNum).padStart(3, '0')}" (e.g., ${prefix}${String(startNum).padStart(3, '0')}, ${prefix}${String(startNum + 1).padStart(3, '0')}, ...)
-${existingHeaders?.length ? `Target Sheet Columns: ${existingHeaders.join(', ')}` : ''}
-
-Every test case MUST have atomic numbered steps (one action per step), concrete executable test data (never "valid data" or "enter details"), an empty actual_result ("" — never pre-fill execution results), and an unambiguous expected_result phrased strictly as what the system SHOULD perform (e.g., "The system should ...", "The user should be redirected to ...", "An error message should be displayed...").`;
-
-    const response = await generateContentWithFallback(ai, {
-      contents: prompt,
-      config: {
-        systemInstruction:
-          'You are a Senior QA Engineer authoring production-ready test cases from user stories. Size the test suite naturally to match the requirement complexity unless a specific count is requested. Every procedure must be numbered, every test_data field must contain realistic concrete sample values, and every expected_result must clearly state what the system SHOULD perform (using "should").',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.ARRAY,
-          items: {
-            type: Type.OBJECT,
-            properties: {
-              test_id: { type: Type.STRING, description: 'Sequential Test ID matching requested prefix.' },
-              section: { type: Type.STRING, description: 'Module or feature area.' },
-              description: { type: Type.STRING, description: 'Clear "Verify that ..." test case description.' },
-              procedure: { type: Type.STRING, description: 'Numbered step-by-step execution procedure separated by \\n.' },
-              test_data: { type: Type.STRING, description: 'Concrete realistic sample test data values.' },
-              expected_result: {
-                type: Type.STRING,
-                description: 'Specific observable expected outcome stating what the system SHOULD perform (e.g., "The system should ...").',
-              },
-              category: {
-                type: Type.STRING,
-                description: 'Category such as Basic Functionality, UI Check, Positive, Negative, Boundary, Security/Role, or Edge Case.',
-              },
-              priority: {
-                type: Type.STRING,
-                description: 'Must be one of: High, Medium, Low.',
-              },
-              qa_mentor_tip: {
-                type: Type.STRING,
-                description: 'Short note on what defect this test case catches.',
-              },
-            },
-            required: [
-              'test_id',
-              'section',
-              'description',
-              'procedure',
-              'test_data',
-              'expected_result',
-              'category',
-              'priority',
-              'qa_mentor_tip',
-            ],
-          },
-        },
-      },
+    const result = await runTwoStepSeniorQaGeneration(ai, {
+      sourceParts: [],
+      sourceLabel: 'User Story & Acceptance Criteria',
+      moduleName: moduleName || 'General',
+      userStory: userStory?.trim() || '',
+      acceptanceCriteria: acceptanceCriteria?.trim() || '',
+      coverageAreas: Array.isArray(coverageAreas) ? coverageAreas : [],
+      prefix,
+      startNum,
+      customCount,
+      existingHeaders: Array.isArray(existingHeaders) ? existingHeaders : [],
     });
 
-    const parsed = safeParseJson<unknown[]>(response.text, []);
-    return res.json({ testCases: Array.isArray(parsed) ? parsed : [] });
+    return res.json(result);
   } catch (err: any) {
     const formatted = formatGeminiError(err);
     return res.status(formatted.status).json({ error: formatted.message });
@@ -1367,7 +1611,7 @@ app.post('/api/qa/from-document', (req, res) => {
     const countRaw = Number(req.body?.count);
     const customCount =
       countMode === 'custom' && Number.isFinite(countRaw) && countRaw > 0
-        ? Math.min(Math.max(Math.round(countRaw), 1), 50)
+        ? Math.min(Math.max(Math.round(countRaw), 1), 60)
         : null;
 
     if (files.length === 0 && !userStory && !acceptanceCriteria) {
@@ -1399,15 +1643,6 @@ app.post('/api/qa/from-document', (req, res) => {
         existingHeaders = [];
       }
     }
-
-    const areas =
-      coverageAreas.length > 0
-        ? coverageAreas.join(', ')
-        : 'Basic Functionality, UI Checks, Positive Functional, Negative Validation, Boundary Values (BVA/EP), Whitespace & Special Chars, Duplicate & Idempotency, State & Persistence (F5/Back), Role & Permissions (RBAC), API Contracts & BOLA Security, Edge & Async / Concurrency, Accessibility (WCAG 2.2 AA), Performance & Core Web Vitals, Localization & Timezones, Cross-Browser & Responsive, Privacy, Exports & Alerts';
-
-    const countDirective = customCount
-      ? `Target Number of Test Cases: Generate exactly ${customCount} thorough, non-overlapping test cases.`
-      : `Target Number of Test Cases: Automatically determine the exact number of test cases required to cover every requirement, rule, workflow, and table entry in the uploaded document(s) and notes without unnecessary filler.`;
 
     const ai = getGenAIClient();
     const tempFilesToClean: string[] = [];
@@ -1479,76 +1714,22 @@ app.post('/api/qa/from-document', (req, res) => {
           ? `\nUploaded Excel / CSV Spreadsheet Contents:\n${excelSections.join('\n\n')}\n`
           : '';
 
-      const prompt = `You are a Senior QA Engineer creating a comprehensive, immediately executable test suite from the uploaded requirement document(s) (PDF / Excel / CSV) and user notes.
-
-Uploaded Document(s): ${analyzedFiles.join(', ') || '(None)'}
-Module / Feature: ${moduleName || 'Derived from Uploaded Document'}
-${userStory ? `Additional User Story / Context:\n${userStory}\n` : ''}
-${acceptanceCriteria ? `Additional Acceptance Criteria / Business Rules:\n${acceptanceCriteria}\n` : ''}
-${excelContext}
-Required Coverage Focus: ${areas}
-- When "Basic Functionality" is included, cover core end-to-end workflows, primary user actions, data persistence, and state transitions.
-- When "UI Checks" is included, include concrete visual/UX verifications (field labels, placeholders, button enabled/disabled states, inline validation messages, loading/empty states, responsive layout, and keyboard/focus usability).
-${countDirective}
-Test ID Format: Sequential IDs starting at "${prefix}${String(startNum).padStart(3, '0')}" (e.g., ${prefix}${String(startNum).padStart(3, '0')}, ${prefix}${String(startNum + 1).padStart(3, '0')}, ...)
-${existingHeaders.length ? `Target Sheet Columns: ${existingHeaders.join(', ')}` : ''}
-
-Every test case MUST be grounded in the uploaded PDF/Excel content and notes, have clear numbered steps, concrete executable test data (never "valid data" or "enter details"), and an unambiguous expected_result phrased strictly as what the system SHOULD perform (e.g., "The system should ...").`;
-
-      const response = await generateContentWithFallback(ai, {
-        contents: {
-          parts: [...contentParts, { text: prompt }],
-        },
-        config: {
-          systemInstruction:
-            'You are a Senior QA Engineer authoring production-ready test cases from uploaded PDF requirement documents and Excel/CSV specifications. Extract concrete rules, workflows, edge cases, and validations from the attached files. Every procedure must be numbered, every test_data field must contain realistic concrete sample values, and every expected_result must clearly state what the system SHOULD perform (using "should").',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                test_id: { type: Type.STRING, description: 'Sequential Test ID matching requested prefix.' },
-                section: { type: Type.STRING, description: 'Module or feature area.' },
-                description: { type: Type.STRING, description: 'Clear "Verify that ..." test case description.' },
-                procedure: { type: Type.STRING, description: 'Numbered step-by-step execution procedure separated by \\n.' },
-                test_data: { type: Type.STRING, description: 'Concrete realistic sample test data values.' },
-                expected_result: {
-                  type: Type.STRING,
-                  description: 'Specific observable expected outcome stating what the system SHOULD perform (e.g., "The system should ...").',
-                },
-                category: {
-                  type: Type.STRING,
-                  description: 'Category such as Basic Functionality, UI Check, Positive, Negative, Boundary, Security/Role, or Edge Case.',
-                },
-                priority: {
-                  type: Type.STRING,
-                  description: 'Must be one of: High, Medium, Low.',
-                },
-                qa_mentor_tip: {
-                  type: Type.STRING,
-                  description: 'Short note on what defect this test case catches.',
-                },
-              },
-              required: [
-                'test_id',
-                'section',
-                'description',
-                'procedure',
-                'test_data',
-                'expected_result',
-                'category',
-                'priority',
-                'qa_mentor_tip',
-              ],
-            },
-          },
-        },
+      const result = await runTwoStepSeniorQaGeneration(ai, {
+        sourceParts: contentParts,
+        sourceLabel: `Uploaded Requirement Document(s): ${analyzedFiles.join(', ') || '(None)'}`,
+        moduleName: moduleName || 'Derived from Uploaded Document',
+        userStory,
+        acceptanceCriteria,
+        extraContextText: excelContext,
+        coverageAreas,
+        prefix,
+        startNum,
+        customCount,
+        existingHeaders,
       });
 
-      const parsed = safeParseJson<unknown[]>(response.text, []);
       return res.json({
-        testCases: Array.isArray(parsed) ? parsed : [],
+        ...result,
         analyzedFiles,
       });
     } catch (err: any) {
@@ -1670,6 +1851,8 @@ Number the new test cases sequentially starting from "${prefix}${String(startNum
                     description: 'Expected outcome stating what the system SHOULD perform (using "should").',
                   },
                   category: { type: Type.STRING },
+                  categories: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  execution_mode: { type: Type.STRING, description: '"automatable" or "manual"' },
                   priority: { type: Type.STRING },
                   qa_mentor_tip: { type: Type.STRING },
                 },
@@ -1681,6 +1864,8 @@ Number the new test cases sequentially starting from "${prefix}${String(startNum
                   'test_data',
                   'expected_result',
                   'category',
+                  'categories',
+                  'execution_mode',
                   'priority',
                   'qa_mentor_tip',
                 ],

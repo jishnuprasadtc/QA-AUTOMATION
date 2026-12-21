@@ -319,6 +319,7 @@ export default function App() {
 
   // Feature 4: Create Test Cases from User Story
   const [storyCases, setStoryCases] = useState<StagedStoryTestCase[]>([]);
+  const [storyAnalysis, setStoryAnalysis] = useState<import('./types/qa').StoryRequirementAnalysis | null>(null);
   const [isStoryLoading, setIsStoryLoading] = useState(false);
   const [storyError, setStoryError] = useState<string | null>(null);
   const [isStorySuggesting, setIsStorySuggesting] = useState(false);
@@ -2112,7 +2113,7 @@ export default function App() {
     setReauthPrompt(null);
     try {
       if (params.files && params.files.length > 0) {
-        const { testCases, analyzedFiles } = await requestTestCasesFromDocuments({
+        const { testCases, analysis, coverageReport, analyzedFiles } = await requestTestCasesFromDocuments({
           files: params.files,
           userStory: params.userStory,
           acceptanceCriteria: params.acceptanceCriteria,
@@ -2125,26 +2126,28 @@ export default function App() {
           existingHeaders: sheetRows[0] || [],
         });
         setStoryCases(testCases);
+        setStoryAnalysis(analysis);
         setIsMentorExpanded(true);
+        const coveredCount = coverageReport.filter((c) => c.count > 0).length;
         const fileSummary = analyzedFiles.length > 0 ? analyzedFiles.join(', ') : `${params.files.length} file(s)`;
         pushToast(
           'success',
-          `Generated ${testCases.length} test case${testCases.length === 1 ? '' : 's'} from ${
-            analyzedFiles.length || params.files.length
-          } file${(analyzedFiles.length || params.files.length) === 1 ? '' : 's'}`,
-          `Analyzed: ${fileSummary}. Review, export CSV/PDF, or save to Google Sheets.`
+          `Generated ${testCases.length} test case${testCases.length === 1 ? '' : 's'} (${coveredCount}/12 categories)`,
+          `Analyzed: ${fileSummary}. Review the coverage scorecard, export CSV/PDF, or save to Google Sheets.`
         );
       } else {
-        const cases = await requestUserStoryTestCases({
+        const { testCases, analysis, coverageReport } = await requestUserStoryTestCases({
           ...params,
           existingHeaders: sheetRows[0] || [],
         });
-        setStoryCases(cases);
+        setStoryCases(testCases);
+        setStoryAnalysis(analysis);
         setIsMentorExpanded(true);
+        const coveredCount = coverageReport.filter((c) => c.count > 0).length;
         pushToast(
           'info',
-          `Generated ${cases.length} test case${cases.length === 1 ? '' : 's'}`,
-          'Saved to your workspace. Review, export CSV/PDF, or save to Google Sheets.'
+          `Generated ${testCases.length} test case${testCases.length === 1 ? '' : 's'} (${coveredCount}/12 categories)`,
+          'Saved to your workspace. Check the 12-category scorecard, export CSV/PDF, or save to Google Sheets.'
         );
       }
     } catch (err: any) {
@@ -3304,6 +3307,7 @@ export default function App() {
           }
           onCommitFillTestData={handleCommitFillTestData}
           storyCases={storyCases}
+          storyAnalysis={storyAnalysis}
           isStoryLoading={isStoryLoading}
           storyError={storyError}
           isStorySuggesting={isStorySuggesting}

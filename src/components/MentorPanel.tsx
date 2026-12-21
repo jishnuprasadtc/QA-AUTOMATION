@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CategoryCoverageItem,
   CoverageAnalysisSummary,
   DevTestCaseExplanation,
   FillTestDataDraft,
@@ -40,6 +41,7 @@ import type {
   SavedMediaUploadEntry,
   StagedStoryTestCase,
   StagedSuggestion,
+  StoryRequirementAnalysis,
 } from '../types/qa';
 import {
   exportStoryCasesToCsv,
@@ -88,6 +90,7 @@ interface MentorPanelProps {
   onCommitFillTestData: () => void;
   // User Story test case generation state
   storyCases: StagedStoryTestCase[];
+  storyAnalysis?: StoryRequirementAnalysis | null;
   isStoryLoading: boolean;
   storyError: string | null;
   isStorySuggesting: boolean;
@@ -187,33 +190,79 @@ interface MentorPanelProps {
 }
 
 const CORE_COVERAGE_DEFAULTS = [
-  'Basic Functionality',
-  'UI Checks',
-  'Positive Functional',
-  'Negative Validation',
-  'Boundary Values (BVA/EP)',
-  'State & Persistence (F5/Back)',
-  'Role & Permissions (RBAC)',
+  'Functional Testing',
+  'UI Testing',
+  'Positive Testing',
+  'Negative Testing',
+  'Validation Testing',
+  'Boundary Value Testing',
+  'Edge Case Testing',
+  'Security Testing',
+  'Regression Testing',
+  'Integration Testing',
+  'Compatibility Testing',
+  'Error Handling Testing',
 ];
 
 const COVERAGE_OPTIONS = [
-  'Basic Functionality',
-  'UI Checks',
-  'Positive Functional',
-  'Negative Validation',
-  'Boundary Values (BVA/EP)',
-  'Whitespace & Special Chars',
-  'Duplicate & Idempotency',
-  'State & Persistence (F5/Back)',
-  'Role & Permissions (RBAC)',
-  'API Contracts & BOLA Security',
-  'Edge & Async / Concurrency',
+  ...CORE_COVERAGE_DEFAULTS,
+  'Data & Audit Testing',
   'Accessibility (WCAG 2.2 AA)',
-  'Performance & Core Web Vitals',
+  'Performance (Core Web Vitals)',
   'Localization & Timezones',
-  'Cross-Browser & Responsive',
-  'Privacy, Exports & Alerts',
 ];
+
+const COVERAGE_KEYWORDS: Array<{ category: string; pattern: RegExp }> = [
+  { category: 'Functional Testing', pattern: /functional|workflow|basic|lifecycle|approve|submit|end[- ]to[- ]end/i },
+  { category: 'UI Testing', pattern: /\bui\b|layout|slider|scroll|modal|button|tab|loading|empty state|responsive|visibility|scan next|focus/i },
+  { category: 'Positive Testing', pattern: /positive|happy path|valid|success/i },
+  { category: 'Negative Testing', pattern: /negative|invalid|reject|denied|forbidden|unauthor|disabled|cancelled|expired|tamper|third scan/i },
+  { category: 'Validation Testing', pattern: /validation|format|required|decimal|negative number|whole number|remark limit|character/i },
+  { category: 'Boundary Value Testing', pattern: /boundary|bva|limit|min|max|zero|exact|grace|1000|1001|threshold/i },
+  { category: 'Edge Case Testing', pattern: /edge|race|concurren|stale|double|duplicate|multi[- ]tab|two[- ]tab|unusual|timezone|leak/i },
+  { category: 'Security Testing', pattern: /security|rbac|role|permission|idor|bola|token|encrypt|sign|scope|revok|xss|sql|audit|kibana/i },
+  { category: 'Regression Testing', pattern: /regression|existing|unchanged|other settings|meal qr|legacy|backward|unaffected/i },
+  { category: 'Integration Testing', pattern: /integration|camera|scanner|upload|mobile app|api|database|db|webhook|kibana|third[- ]party/i },
+  { category: 'Compatibility Testing', pattern: /compat|browser|chrome|safari|firefox|ios|android|mobile|device|viewport/i },
+  { category: 'Error Handling Testing', pattern: /error handling|network|offline|timeout|500|server error|permission denied|camera denial|recover|retry/i },
+];
+
+function computeLiveCoverageReport(cases: StagedStoryTestCase[]): CategoryCoverageItem[] {
+  const counts = new Map<string, number>();
+  for (const cat of CORE_COVERAGE_DEFAULTS) counts.set(cat, 0);
+
+  for (const tc of cases) {
+    const matched = new Set<string>();
+    const rawCats = (tc.categories || []).map((c) => c.toLowerCase());
+    const primary = (tc.category || '').toLowerCase();
+    const text = `${tc.section} ${tc.description} ${tc.expected_result} ${primary} ${rawCats.join(' ')}`;
+
+    for (const std of CORE_COVERAGE_DEFAULTS) {
+      const stdLower = std.toLowerCase();
+      const root = stdLower.replace(' testing', '');
+      if (rawCats.some((c) => c.includes(root) || stdLower.includes(c)) || primary.includes(root)) {
+        matched.add(std);
+      }
+    }
+    if (matched.size === 0) {
+      for (const rule of COVERAGE_KEYWORDS) {
+        if (rule.pattern.test(text)) matched.add(rule.category);
+      }
+    }
+    for (const m of matched) {
+      counts.set(m, (counts.get(m) || 0) + 1);
+    }
+  }
+
+  return CORE_COVERAGE_DEFAULTS.map((category) => {
+    const count = counts.get(category) || 0;
+    return {
+      category,
+      count,
+      status: count >= 2 ? 'covered' : count === 1 ? 'partial' : 'missing',
+    };
+  });
+}
 
 function SeverityLabel({ severity }: { severity: string }) {
   const s = severity.toLowerCase();
@@ -279,6 +328,7 @@ export function MentorPanel({
   onUpdateFillDraftText,
   onCommitFillTestData,
   storyCases,
+  storyAnalysis = null,
   isStoryLoading,
   storyError,
   isStorySuggesting,
@@ -468,6 +518,11 @@ export function MentorPanel({
   const posSharePct = totalCombinedCases > 0 ? 100 - negSharePct : 0;
 
   const selectedStoryCount = storyCases.filter((c) => c.selected).length;
+  const liveCoverageReport = computeLiveCoverageReport(storyCases);
+  const coveredDimCount = liveCoverageReport.filter((c) => c.count > 0).length;
+  const missingDims = liveCoverageReport.filter((c) => c.count === 0).map((c) => c.category);
+  const automatableCount = storyCases.filter((c) => c.execution_mode === 'automatable').length;
+  const manualCount = storyCases.length - automatableCount;
   const devCases = devExplanation?.testCases || [];
   const selectedDevCount = devCases.filter((c) => c.selected).length;
 
@@ -1024,10 +1079,10 @@ export function MentorPanel({
                       <input
                         type="number"
                         min={1}
-                        max={50}
+                        max={60}
                         value={customCount}
                         onChange={(e) =>
-                          setCustomCount(Math.min(50, Math.max(1, Number(e.target.value) || 1)))
+                          setCustomCount(Math.min(60, Math.max(1, Number(e.target.value) || 1)))
                         }
                         aria-label="Custom number of test cases"
                         className="w-2/5 px-2 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md text-slate-900 focus:outline-none focus:border-slate-400"
@@ -1051,7 +1106,7 @@ export function MentorPanel({
                       onClick={() => setCoverageAreas([...CORE_COVERAGE_DEFAULTS])}
                       className="text-zinc-500 hover:text-[#3730A3] cursor-pointer"
                     >
-                      Core
+                      12 Core
                     </button>
                     <button
                       type="button"
@@ -1183,7 +1238,8 @@ export function MentorPanel({
                             list,
                             moduleName ? `${moduleName} — Test Cases` : 'User Story Test Cases',
                             activeSheetTitle ? `Linked sheet: ${activeSheetTitle}` : 'QA AI Mentor',
-                            moduleName || 'user_story_test_cases'
+                            moduleName || 'user_story_test_cases',
+                            storyAnalysis?.sharedSetup
                           );
                         }}
                         className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-zinc-700 bg-white border border-stone-200 rounded-md hover:bg-[#FAFAF9] cursor-pointer whitespace-nowrap"
@@ -1200,6 +1256,99 @@ export function MentorPanel({
                         <span>Add row</span>
                       </button>
                     </div>
+                  </div>
+
+                  {/* Shared Setup & 12-Category Coverage Scorecard */}
+                  <div className="p-3 bg-white border border-stone-200 rounded-lg space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-[#18181B]">
+                          12-Category Coverage Scorecard
+                        </span>
+                        <span className="font-mono text-[11px] font-semibold text-[#3730A3] tabular-nums">
+                          {coveredDimCount}/12 covered
+                        </span>
+                      </div>
+                      <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
+                        {automatableCount} auto · {manualCount} manual
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                      {liveCoverageReport.map((item) => (
+                        <div
+                          key={item.category}
+                          className={`px-2 py-1 rounded border text-[11px] flex items-center justify-between gap-1.5 ${
+                            item.status === 'covered'
+                              ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                              : item.status === 'partial'
+                              ? 'bg-amber-50/70 border-amber-200 text-amber-900'
+                              : 'bg-rose-50/70 border-rose-200 text-rose-800'
+                          }`}
+                        >
+                          <span className="truncate">{item.category.replace(' Testing', '')}</span>
+                          <span className="font-mono font-semibold tabular-nums shrink-0">
+                            {item.count}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    {missingDims.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-stone-100">
+                        <span className="text-[11px] text-rose-700">
+                          Missing: {missingDims.map((d) => d.replace(' Testing', '')).join(', ')}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isStorySuggesting}
+                          onClick={() =>
+                            onApplyStorySuggestion({
+                              userStory,
+                              acceptanceCriteria,
+                              moduleName,
+                              idPrefix: effectivePrefix,
+                              userSuggestion: `Fill the missing QA testing categories with concrete, non-duplicate atomic test cases covering: ${missingDims.join(', ')}. Include exact boundaries, regression on adjacent features, separate channel/integration checks, concurrency for both primary and secondary actions, and error recovery where applicable.`,
+                              mode: 'append',
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-[#3730A3] rounded hover:bg-[#312E81] disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          <span>Fill Missing Areas</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {storyAnalysis?.sharedSetup && (
+                      <div className="pt-2 border-t border-stone-100 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-[#3730A3]">
+                            Shared Test Setup &amp; Preconditions
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyRewrite('shared-setup', storyAnalysis.sharedSetup)}
+                            className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-[#18181B] cursor-pointer"
+                          >
+                            {copiedId === 'shared-setup' ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-600" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Copy Setup</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-zinc-700 leading-relaxed whitespace-pre-wrap bg-[#FAFAF9] border border-stone-200/80 rounded p-2">
+                          {storyAnalysis.sharedSetup}
+                        </p>
+                      </div>
+                    )}
                   </div>
 
                   {/* Post-Generation Suggestions & Refinement Panel */}
@@ -1467,7 +1616,10 @@ export function MentorPanel({
                             className="w-24 px-2 py-1 text-xs font-mono font-semibold bg-slate-50 border border-slate-200 rounded text-slate-900"
                           />
                           <span className="text-[11px] text-slate-500 truncate">
-                            {tc.category} · {tc.priority}
+                            {tc.categories && tc.categories.length > 0
+                              ? tc.categories.map((c) => c.replace(' Testing', '')).join(' · ')
+                              : tc.category}{' '}
+                            · {tc.priority} · {tc.execution_mode === 'automatable' ? 'Auto' : 'Manual'}
                           </span>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">

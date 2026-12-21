@@ -91,8 +91,26 @@ export interface StagedStoryTestCase {
   expected_result: string;
   actual_result: string;
   category: string;
+  categories?: string[];
+  execution_mode?: 'manual' | 'automatable';
   priority: 'High' | 'Medium' | 'Low';
   qa_mentor_tip: string;
+}
+
+export interface CategoryCoverageItem {
+  category: string;
+  count: number;
+  status: 'covered' | 'partial' | 'missing';
+}
+
+export interface StoryRequirementAnalysis {
+  sharedSetup: string;
+  applicableCategories: string[];
+  businessRulesAndStates: string[];
+  regressionAreas: string[];
+  integrationsAndHardware: string[];
+  securityAndRoles: string[];
+  uiAndErrorRisks: string[];
 }
 
 export interface DevTermGlossary {

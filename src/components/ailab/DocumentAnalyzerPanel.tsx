@@ -94,7 +94,7 @@ export function DocumentAnalyzerPanel({
         method: 'POST',
         body: formData,
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || 'Document analysis failed.');
 
       setDocSessionId(data.docSessionId);
@@ -130,7 +130,7 @@ export function DocumentAnalyzerPanel({
           history: qaHistory,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || 'Could not answer question.');
 
       setQaHistory([

@@ -110,6 +110,32 @@ function shouldFallbackModel(err: any): boolean {
   );
 }
 
+function isQuotaExceededError(err: any): boolean {
+  const { status, message, codeText } = extractErrorDetails(err);
+  const haystack = `${message} ${codeText}`.toLowerCase();
+  return (
+    status === 429 ||
+    haystack.includes('exceeded your current quota') ||
+    haystack.includes('resource_exhausted')
+  );
+}
+
+function withAttemptTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(() => {
+        const timeoutErr = new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s`);
+        (timeoutErr as any).status = 504;
+        reject(timeoutErr);
+      }, timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 async function generateContentWithFallback(
   ai: GoogleGenAI,
   params: {
@@ -117,26 +143,36 @@ async function generateContentWithFallback(
     config?: Record<string, any>;
   }
 ) {
-  const tryModel = async (model: string, maxAttempts: number) => {
+  const tryModel = async (model: string, maxAttempts: number, timeoutMs: number) => {
     let lastErr: unknown;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         const baseConfig = params.config ? { ...params.config } : {};
-        // Use ThinkingLevel.LOW on gemini-4-hydrogen for fast, reliable QA JSON generation
         if (model === PRIMARY_MODEL && !baseConfig.thinkingConfig) {
           baseConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+        } else if (model !== PRIMARY_MODEL && 'thinkingConfig' in baseConfig) {
+          // Strip primary-model thinkingConfig when falling back so flash-lite stays fast and compatible
+          delete baseConfig.thinkingConfig;
         }
-        return await ai.models.generateContent({
-          model,
-          contents: params.contents,
-          config: Object.keys(baseConfig).length > 0 ? baseConfig : undefined,
-        });
+        return await withAttemptTimeout(
+          ai.models.generateContent({
+            model,
+            contents: params.contents,
+            config: Object.keys(baseConfig).length > 0 ? baseConfig : undefined,
+          }),
+          timeoutMs,
+          `Gemini ${model}`
+        );
       } catch (err: any) {
         lastErr = err;
+        // Do not sleep/retry on quota exhaustion when we can fall back immediately
+        if (model === PRIMARY_MODEL && isQuotaExceededError(err)) {
+          throw err;
+        }
         if (!isRetryableGeminiError(err) || attempt === maxAttempts - 1) {
           throw err;
         }
-        const delayMs = 700 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
+        const delayMs = 600 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
     }
@@ -144,15 +180,15 @@ async function generateContentWithFallback(
   };
 
   try {
-    return await tryModel(PRIMARY_MODEL, 2);
+    return await tryModel(PRIMARY_MODEL, 2, 45_000);
   } catch (primaryErr: any) {
     if (!shouldFallbackModel(primaryErr)) {
       throw primaryErr;
     }
     console.warn(
-      `[QA AI Mentor] ${PRIMARY_MODEL} temporarily unavailable (${extractErrorDetails(primaryErr).status}); falling back to ${FALLBACK_MODEL}.`
+      `[QA AI Mentor] ${PRIMARY_MODEL} unavailable (${extractErrorDetails(primaryErr).status}); falling back to ${FALLBACK_MODEL}.`
     );
-    return await tryModel(FALLBACK_MODEL, 2);
+    return await tryModel(FALLBACK_MODEL, 3, 75_000);
   }
 }
 
@@ -163,7 +199,34 @@ function safeParseJson<T>(rawText: string | undefined, fallback: T): T {
     .replace(/\s*```$/i, '')
     .trim();
   if (!cleaned) return fallback;
-  return JSON.parse(cleaned) as T;
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    // Attempt to recover a JSON object or array wrapped inside prose
+    const firstObj = cleaned.indexOf('{');
+    const lastObj = cleaned.lastIndexOf('}');
+    const firstArr = cleaned.indexOf('[');
+    const lastArr = cleaned.lastIndexOf(']');
+    const candidates: string[] = [];
+    if (firstArr >= 0 && lastArr > firstArr && (firstObj < 0 || firstArr < firstObj)) {
+      candidates.push(cleaned.slice(firstArr, lastArr + 1));
+    }
+    if (firstObj >= 0 && lastObj > firstObj) {
+      candidates.push(cleaned.slice(firstObj, lastObj + 1));
+    }
+    if (firstArr >= 0 && lastArr > firstArr) {
+      candidates.push(cleaned.slice(firstArr, lastArr + 1));
+    }
+    for (const candidate of candidates) {
+      try {
+        return JSON.parse(candidate) as T;
+      } catch {
+        // try next candidate
+      }
+    }
+    console.warn('[QA AI Mentor] safeParseJson failed to parse model JSON; returning fallback.');
+    return fallback;
+  }
 }
 
 function formatGeminiError(err: any): { status: number; message: string } {
@@ -180,6 +243,12 @@ function formatGeminiError(err: any): { status: number; message: string } {
     return {
       status: 429,
       message: 'Gemini quota limit reached. Please wait a moment and retry, or check your API key tier in Settings > Secrets.',
+    };
+  }
+  if (status === 504 || haystack.includes('timed out') || haystack.includes('headers timeout')) {
+    return {
+      status: 504,
+      message: 'The AI request took too long to respond. Please retry — smaller prompts or custom counts finish faster.',
     };
   }
   if (status === 503 || haystack.includes('unavailable') || haystack.includes('high demand') || haystack.includes('overloaded')) {
@@ -1577,13 +1646,13 @@ Target Testing Dimensions: ${effectiveAreas.join(', ')}
 Extract a COMPLETE, ID-TRACKED blueprint so ZERO business rules or regression areas can be dropped:
 1. sharedSetup: A concise reusable Setup / Preconditions block naming concrete test entities (enabled/disabled configs, default values, actors with exact roles/permissions, sample requests in Approved/Pending/Rejected/Other states, time windows).
 2. applicableCategories: Which of the 12 standard testing categories apply.
-3. businessRules: Break EVERY individual acceptance criterion, condition, branch, toggle, state transition, grace/time window (WITHIN grace, EXACT boundary, OUTSIDE grace, combined auto+manual remarks), character limit, actor permission, IDOR, token/tamper check, revocation, expiry/stale approval, and concurrency requirement into its OWN atomic object with a sequential ID: BR-01, BR-02, BR-03, ... (Never lump multiple distinct rules into one BR-XX!)
-4. regressionItems: List EVERY existing adjacent module, setting, QR/feature flow, list screen, or shared workflow that could be broken (include EVERY item named in "Existing Features / Regression Scope" PLUS inferred adjacent screens/settings sharing the same config table/portal/API) with sequential IDs: REG-01, REG-02, REG-03, ... (Minimum 2–3 concrete regression items when the feature touches existing portals, settings, or workflows.)
+3. businessRules: Break EVERY distinct acceptance criterion, condition, branch, toggle, state transition, grace/time window (WITHIN grace, EXACT boundary, OUTSIDE grace, combined auto+manual remarks), validation, actor permission, IDOR, token/tamper check, revocation, expiry/stale approval, and concurrency requirement into its OWN atomic object with a sequential ID: BR-01, BR-02, ... Keep it crisp and focused (aim for 10–24 distinct rules; combine identical field validators like "exit and return grace minutes reject negative/decimal" into one rule rather than splitting into redundant duplicates).
+4. regressionItems: List concrete existing adjacent modules, settings, QR/feature flows, list screens, or shared workflows that could regress (include EVERY item named in "Existing Features / Regression Scope" PLUS inferred adjacent screens/settings) with sequential IDs: REG-01, REG-02, ... (Aim for 2–6 focused regression items.)
 5. businessRulesAndStates: Short plain strings summarizing the key rules/states.
 6. regressionAreas: Short plain strings summarizing the regression targets.
 7. integrationsAndHardware: External components, channels, APIs, database/audit tables, logging sinks, camera/scanner, mobile app, file upload, or email integrations.
 8. securityAndRoles: Every distinct actor/permission/scope/revocation check.
-9. uiAndErrorRisks: Slider scrolling/scroll-lock, button reset/Scan Next, two-tab isolation, stale approvals, hardware cleanup, double-click/concurrent submit for EVERY write action, network failure, 500 error, permission denial, and recovery.`;
+9. uiAndErrorRisks: Slider scrolling/scroll-lock, button reset/Scan Next, two-tab isolation, stale approvals, hardware cleanup, double-click/concurrent submit for write actions, network failure, 500 error, permission denial, and recovery.`;
 
   let analysis: StoryRequirementAnalysisPayload = {
     sharedSetup: '',
@@ -1603,7 +1672,7 @@ Extract a COMPLETE, ID-TRACKED blueprint so ZERO business rules or regression ar
         parts: [...params.sourceParts, { text: analysisPrompt }],
       },
       config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         systemInstruction:
           'You are a Principal QA Architect extracting an exhaustive, ID-tracked blueprint of atomic business rules (BR-01, BR-02, ...) and concrete adjacent regression targets (REG-01, REG-02, ...) before test case authoring.',
         responseMimeType: 'application/json',
@@ -1755,7 +1824,7 @@ Every test case MUST have atomic numbered steps separated by \\n, concrete test 
       parts: [...params.sourceParts, { text: stage2Prompt }],
     },
     config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       systemInstruction:
         'You are a Senior QA Lead enforcing 100% business-rule traceability (rule_refs[]), dedicated regression coverage for every REG-XX item, and strict zero-duplicate uniqueness.',
       responseMimeType: 'application/json',
@@ -1782,14 +1851,15 @@ Every test case MUST have atomic numbered steps separated by \\n, concrete test 
   const shouldRunRepair =
     !params.customCount && (missingRuleIds.length > 0 || missingRegIds.length > 0);
 
+  let stage3GeneratedCount = 0;
   if (shouldRunRepair) {
     try {
-      const missingRulesDetail = (analysis.businessRules || []).filter((r) =>
-        missingRuleIds.includes(r.id.toUpperCase())
-      );
-      const missingRegDetail = (analysis.regressionItems || []).filter((r) =>
-        missingRegIds.includes(r.id.toUpperCase())
-      );
+      const missingRulesDetail = (analysis.businessRules || [])
+        .filter((r) => missingRuleIds.includes(r.id.toUpperCase()))
+        .slice(0, 12);
+      const missingRegDetail = (analysis.regressionItems || [])
+        .filter((r) => missingRegIds.includes(r.id.toUpperCase()))
+        .slice(0, 6);
       const existingSummaries = combinedRaw.map(
         (tc) => `- ${tc.test_id}: ${String(tc.description || '').slice(0, 120)}`
       );
@@ -1816,7 +1886,7 @@ Generate ONLY the NEW, non-duplicate atomic test cases required to cover these e
           parts: [...params.sourceParts, { text: repairPrompt }],
         },
         config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           systemInstruction:
             'You are a Principal QA Auditor filling ONLY the exact uncovered BR-XX and REG-XX gaps without duplicating any existing test case.',
           responseMimeType: 'application/json',
@@ -1829,6 +1899,7 @@ Generate ONLY the NEW, non-duplicate atomic test cases required to cover these e
 
       const parsedStage3 = safeParseJson<unknown[]>(stage3Res.text, []);
       if (Array.isArray(parsedStage3) && parsedStage3.length > 0) {
+        stage3GeneratedCount = parsedStage3.length;
         combinedRaw = [
           ...combinedRaw,
           ...(parsedStage3 as Array<Record<string, unknown>>),
@@ -1843,7 +1914,7 @@ Generate ONLY the NEW, non-duplicate atomic test cases required to cover these e
   const finalDeduped = deduplicateTestCases(combinedRaw, params.prefix, params.startNum);
   const testCases = finalDeduped.uniqueCases;
   const uniquenessReport: UniquenessReportPayload = {
-    generatedCount: stage2Deduped.uniquenessReport.generatedCount + Math.max(0, combinedRaw.length - stage2Deduped.uniqueCases.length),
+    generatedCount: stage2Deduped.uniquenessReport.generatedCount + stage3GeneratedCount,
     uniqueCount: testCases.length,
     mergedDuplicates:
       stage2Deduped.uniquenessReport.mergedDuplicates + finalDeduped.uniquenessReport.mergedDuplicates,
@@ -3965,15 +4036,19 @@ Core Rules:
 
     if (enableSearch) {
       try {
-        response = await ai.models.generateContent({
-          model: PRIMARY_MODEL,
-          contents,
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            tools: [{ googleSearch: {} }],
-          },
-        });
+        response = await withAttemptTimeout(
+          ai.models.generateContent({
+            model: PRIMARY_MODEL,
+            contents,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              tools: [{ googleSearch: {} }],
+            },
+          }),
+          30_000,
+          'QA Agent web search'
+        );
         actuallyUsedWebSearch = true;
       } catch (searchErr: any) {
         console.warn(

@@ -111,7 +111,7 @@ export function DeepResearchPanel({
     const pollOnce = async () => {
       try {
         const res = await fetch(`/api/ailab/research/${encodeURIComponent(id)}`);
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           throw new Error(data?.error || 'Failed to poll research status.');
         }
@@ -168,7 +168,7 @@ export function DeepResearchPanel({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: queryText, formatStyle }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setCanUseFallback(Boolean(data?.canUseGroundedFallback));
         throw new Error(data?.error || 'Could not start Deep Research.');
@@ -204,7 +204,7 @@ export function DeepResearchPanel({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: queryText, formatStyle }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data?.error || 'Grounded web research failed.');
       }
@@ -237,7 +237,7 @@ export function DeepResearchPanel({
           reportContext: reportText,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || 'Follow-up failed.');
       if (data.interactionId) setInteractionId(data.interactionId);
       setFollowUps((prev) => [

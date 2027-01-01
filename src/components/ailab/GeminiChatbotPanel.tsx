@@ -176,7 +176,7 @@ export function GeminiChatbotPanel({
           message: text,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setNeedsPaidKey(Boolean(data?.needsPaidKey));
         throw new Error(data?.error || 'Failed to get response from Gemini.');

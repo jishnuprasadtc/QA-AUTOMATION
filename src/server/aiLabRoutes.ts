@@ -108,6 +108,32 @@ function isTransientHighDemandError(err: any): boolean {
   );
 }
 
+function isQuotaError(err: any): boolean {
+  const { status, message } = parseGeminiError(err);
+  const lower = message.toLowerCase();
+  return (
+    status === 429 ||
+    lower.includes('exceeded your current quota') ||
+    lower.includes('resource_exhausted')
+  );
+}
+
+function withAiLabTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(() => {
+        const timeoutErr = new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s`);
+        (timeoutErr as any).status = 504;
+        reject(timeoutErr);
+      }, timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 async function generateWithResilience(params: {
   model: string;
   contents: any;
@@ -115,19 +141,26 @@ async function generateWithResilience(params: {
   allowFallbackToLite?: boolean;
 }): Promise<{ response: any; modelUsed: string }> {
   const ai = requireAi();
-  const tryRun = async (model: string, config?: Record<string, any>) => {
+  const tryRun = async (model: string, config?: Record<string, any>, maxAttempts = 2, timeoutMs = 60_000) => {
     let lastErr: unknown;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        const res = await ai.models.generateContent({
-          model,
-          contents: params.contents,
-          config: config && Object.keys(config).length > 0 ? config : undefined,
-        });
+        const res = await withAiLabTimeout(
+          ai.models.generateContent({
+            model,
+            contents: params.contents,
+            config: config && Object.keys(config).length > 0 ? config : undefined,
+          }),
+          timeoutMs,
+          `Gemini ${model}`
+        );
         return res;
       } catch (err) {
         lastErr = err;
-        if (!isTransientHighDemandError(err) || attempt === 1) {
+        if (model !== 'gemini-3.5-flash-lite' && isQuotaError(err)) {
+          throw err;
+        }
+        if (!isTransientHighDemandError(err) || attempt === maxAttempts - 1) {
           throw err;
         }
         await new Promise((r) => setTimeout(r, 650));
@@ -137,7 +170,7 @@ async function generateWithResilience(params: {
   };
 
   try {
-    const response = await tryRun(params.model, params.config);
+    const response = await tryRun(params.model, params.config, 2, 45_000);
     return { response, modelUsed: params.model };
   } catch (err) {
     if (
@@ -146,11 +179,11 @@ async function generateWithResilience(params: {
       isTransientHighDemandError(err)
     ) {
       const liteConfig = params.config ? { ...params.config } : {};
-      // Adjust thinkingConfig safely for gemini-3.5-flash-lite
-      if (liteConfig.thinkingConfig) {
-        liteConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
+      // Strip primary-model thinkingConfig when falling back so flash-lite stays fast and compatible
+      if ('thinkingConfig' in liteConfig) {
+        delete liteConfig.thinkingConfig;
       }
-      const response = await tryRun('gemini-3.5-flash-lite', liteConfig);
+      const response = await tryRun('gemini-3.5-flash-lite', liteConfig, 3, 75_000);
       return { response, modelUsed: 'gemini-3.5-flash-lite' };
     }
     throw err;

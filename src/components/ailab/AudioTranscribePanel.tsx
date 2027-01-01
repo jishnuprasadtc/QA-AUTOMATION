@@ -250,7 +250,7 @@ export function AudioTranscribePanel({
         method: 'POST',
         body: formData,
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || 'Audio file transcription failed.');
 
       setFileTranscript(data.transcript || '');
